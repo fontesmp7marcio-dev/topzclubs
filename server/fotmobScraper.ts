@@ -1,20 +1,13 @@
 // FotMob Real-Time Live Scraper / Web Scraping Engine
 // Crawls official Opta & FotMob data directly from https://www.fotmob.com/pt-BR
 
-import { fetchSharedFavorites } from './supabase';
-import { USER_FAVORITE_CLUBS_DATA } from '../src/data/favoriteClubs';
+import crypto from 'crypto';
 
-function isFemaleMatchInScraper(leagueName?: string, team1?: string, team2?: string): boolean {
-  const check = (str?: string): boolean => {
+function isNonMaleProMatch(leagueName?: string, team1?: string, team2?: string): boolean {
+  const hasFemaleOrYouthOrFriendlyLeague = (str?: string): boolean => {
     if (!str) return false;
     const lower = str.toLowerCase().trim();
 
-    // 0. Protect legitimate top-flight clubs with numbers/Roman numerals (e.g. Willem II)
-    if (/\bwillem\s+ii\b/i.test(lower)) {
-      return false;
-    }
-
-    // 1. Women's / Female terms
     if (
       lower.includes('women') ||
       lower.includes('feminin') ||
@@ -25,6 +18,8 @@ function isFemaleMatchInScraper(leagueName?: string, team1?: string, team2?: str
       lower.includes('liga f') ||
       lower.includes('damallsvenskan') ||
       lower.includes('frauen') ||
+      lower.includes('vrouwen') ||
+      lower.includes('kvinne') ||
       lower.includes('(w)') ||
       lower.includes('(fem)') ||
       lower.includes('(f)') ||
@@ -38,25 +33,13 @@ function isFemaleMatchInScraper(leagueName?: string, team1?: string, team2?: str
       return true;
     }
 
-    // 2. Youth / Sub / U-XX categories (including Dutch "Jong")
     if (
       /\b(sub[- ]?\d{1,2}|u[- ]?\d{1,2}|sub\d{1,2}|u\d{1,2})\b/i.test(lower) ||
-      /\b(youth|juniores|júnior|junior|juvenil|reserves|reserve|reservas|reserva|jong)\b/i.test(lower)
+      /\b(youth|juniores|júnior|junior|juvenil|reserves|reserve|reservas|reserva|primavera|espoirs|mls next pro|premier league 2|copinha)\b/i.test(lower)
     ) {
       return true;
     }
 
-    // 3. Secondary / Reserve / Team 2 Indicators (e.g., "Inter Miami CF II", "Inter Miami II", "Inter Miami 2", "Inter Miami B")
-    if (
-      /\b(castilla|atlètic|atletic|mls next pro|premier league 2)\b/i.test(lower) ||
-      /\b(cf ii|cf 2|fc ii|fc 2|sc ii|sc 2)\b/i.test(lower) ||
-      /\s+(ii|2|b)($|\s|\)|\()/i.test(lower) ||
-      /\b(ii|2)\b$/i.test(lower)
-    ) {
-      return true;
-    }
-
-    // 4. Friendly / Amistoso / Exhibition matches
     if (
       lower.includes('friendly') ||
       lower.includes('friendlies') ||
@@ -66,6 +49,8 @@ function isFemaleMatchInScraper(leagueName?: string, team1?: string, team2?: str
       lower.includes('amigaveis') ||
       lower.includes('amigável') ||
       lower.includes('amigáveis') ||
+      lower.includes('pre-season') ||
+      lower.includes('preseason') ||
       lower.includes('exhibition')
     ) {
       return true;
@@ -73,7 +58,57 @@ function isFemaleMatchInScraper(leagueName?: string, team1?: string, team2?: str
 
     return false;
   };
-  return check(leagueName) || check(team1) || check(team2);
+
+  const hasFemaleOrYouthOrReserveTeam = (str?: string): boolean => {
+    if (!str) return false;
+    // Protect legitimate top-flight clubs with Roman numerals (e.g. Willem II) while still checking suffixes like U21/Women
+    const lower = str.toLowerCase().trim().replace(/\bwillem\s+ii\b/gi, 'willem');
+
+    if (
+      lower.includes('women') ||
+      lower.includes('feminin') ||
+      lower.includes('femina') ||
+      lower.includes('damen') ||
+      lower.includes('frauen') ||
+      lower.includes('vrouwen') ||
+      lower.includes('kvinne') ||
+      lower.includes('(w)') ||
+      lower.includes('(fem)') ||
+      lower.includes('(f)') ||
+      lower.includes('mulheres') ||
+      lower.includes('ladies') ||
+      lower.includes('femenil') ||
+      lower.includes('femenino') ||
+      lower.includes('feminina') ||
+      /\b(wfc|wfd|fem|women|womens)\b/i.test(lower)
+    ) {
+      return true;
+    }
+
+    if (
+      /\b(sub[- ]?\d{1,2}|u[- ]?\d{1,2}|sub\d{1,2}|u\d{1,2})\b/i.test(lower) ||
+      /\b(youth|juniores|júnior|junior|juvenil|reserves|reserve|reservas|reserva|jong|primavera|espoirs|b team|equipe b|time b)\b/i.test(lower)
+    ) {
+      return true;
+    }
+
+    if (
+      /\b(castilla|atlètic|atletic|mls next pro|premier league 2)\b/i.test(lower) ||
+      /\b(cf ii|cf 2|fc ii|fc 2|sc ii|sc 2)\b/i.test(lower) ||
+      /\s+(ii|2|b|\(r\))($|\s|\)|\()/i.test(lower) ||
+      /\b(ii|2)\b$/i.test(lower)
+    ) {
+      return true;
+    }
+
+    return false;
+  };
+
+  return (
+    hasFemaleOrYouthOrFriendlyLeague(leagueName) ||
+    hasFemaleOrYouthOrReserveTeam(team1) ||
+    hasFemaleOrYouthOrReserveTeam(team2)
+  );
 }
 
 export function isCupCompetition(competitionName?: string, leagueId?: number): boolean {
@@ -195,6 +230,22 @@ const HEADERS = {
   'Upgrade-Insecure-Requests': '1',
 };
 
+const API_HEADERS = {
+  'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36',
+  'Accept-Language': 'pt-BR,pt;q=0.9,en-US;q=0.8,en;q=0.7',
+  'Accept': 'application/json, text/plain, */*',
+  'Referer': 'https://www.fotmob.com/pt-BR',
+};
+
+let fotmobXmasConfig = {
+  foo: 'production:4d0d3431cd6758edebf91a72ebc86bc66deda357',
+  buildTime: '1796216129904',
+  secret: '265750306caa34dde94e11247550bf63c5bb4b9e79c5b90be00e1feb190f0356',
+  fetchedAt: 0,
+};
+let fotmobTimeOffsetMs = 0;
+let xmasRefreshPromise: Promise<void> | null = null;
+
 // Resilient HTTP fetch with strict timeout to avoid blocking Render and Node event loop
 async function fetchWithTimeout(url: string, options: any = {}, timeoutMs = 6000): Promise<Response> {
   const controller = new AbortController();
@@ -210,29 +261,152 @@ async function fetchWithTimeout(url: string, options: any = {}, timeoutMs = 6000
   }
 }
 
+async function refreshFotMobXmasConfig(force = false): Promise<void> {
+  if (!force && fotmobXmasConfig.fetchedAt > 0 && Date.now() - fotmobXmasConfig.fetchedAt < 30 * 60 * 1000) {
+    return;
+  }
+  if (xmasRefreshPromise) {
+    return xmasRefreshPromise;
+  }
+
+  xmasRefreshPromise = (async () => {
+    try {
+      const pageRes = await fetchWithTimeout('https://www.fotmob.com/pt-BR', { headers: HEADERS }, 6000);
+      if (!pageRes.ok) return;
+      const serverDateStr = pageRes.headers.get('date');
+      if (serverDateStr) {
+        const parsedServerDate = Date.parse(serverDateStr);
+        if (!Number.isNaN(parsedServerDate)) {
+          const diff = parsedServerDate - Date.now();
+          if (Math.abs(diff) > 60_000) {
+            fotmobTimeOffsetMs = diff;
+          }
+        }
+      }
+      const html = await pageRes.text();
+      const appMatch = html.match(/(\/_next\/static\/chunks\/pages\/_app-[^"'\s]+\.js)/);
+      if (!appMatch?.[1]) return;
+
+      const jsRes = await fetchWithTimeout(`https://www.fotmob.com${appMatch[1]}`, { headers: HEADERS }, 6000);
+      if (!jsRes.ok) return;
+      const js = await jsRes.text();
+      const match = js.match(/foo:["']([^"']+)["']\s*,\s*buildTime:["']([^"']+)["'].{0,120}?JSON\.stringify\([^)]+\)\}\s*([a-f0-9]{32,128})/i);
+      if (match) {
+        fotmobXmasConfig = {
+          foo: match[1],
+          buildTime: match[2],
+          secret: match[3],
+          fetchedAt: Date.now(),
+        };
+      }
+    } catch (err) {
+      console.warn('[FotMob Scraper] Failed to refresh x-mas config:', err);
+    } finally {
+      xmasRefreshPromise = null;
+    }
+  })();
+
+  return xmasRefreshPromise;
+}
+
+function buildFotMobXmasHeader(pathAndQuery: string): string {
+  const body = {
+    url: pathAndQuery,
+    code: Date.now() + fotmobTimeOffsetMs,
+    foo: fotmobXmasConfig.foo,
+    buildTime: fotmobXmasConfig.buildTime,
+  };
+  const signature = crypto
+    .createHash('md5')
+    .update(`${JSON.stringify(body)}${fotmobXmasConfig.secret}`)
+    .digest('hex')
+    .toUpperCase();
+  return Buffer.from(JSON.stringify({ body, signature })).toString('base64');
+}
+
+async function fetchFotMobApi(pathAndQuery: string, timeoutMs = 6000): Promise<Response> {
+  if (fotmobXmasConfig.fetchedAt === 0) {
+    await refreshFotMobXmasConfig(false);
+  }
+  const normalizedPath = pathAndQuery.startsWith('/') ? pathAndQuery : `/${pathAndQuery}`;
+  const fullUrl = `https://www.fotmob.com${normalizedPath}`;
+
+  let res = await fetchWithTimeout(
+    fullUrl,
+    {
+      headers: {
+        ...API_HEADERS,
+        'x-mas': buildFotMobXmasHeader(normalizedPath),
+      },
+    },
+    timeoutMs
+  );
+
+  if (res.status === 401 || res.status === 403) {
+    const rejected = res.headers.get('x-mas-rejected');
+    if (rejected === 'code-expired') {
+      const serverDateStr = res.headers.get('date');
+      if (serverDateStr) {
+        const parsedServerDate = Date.parse(serverDateStr);
+        if (!Number.isNaN(parsedServerDate)) {
+          fotmobTimeOffsetMs = parsedServerDate - Date.now();
+        }
+      }
+    } else {
+      await refreshFotMobXmasConfig(true);
+    }
+
+    res = await fetchWithTimeout(
+      fullUrl,
+      {
+        headers: {
+          ...API_HEADERS,
+          'x-mas': buildFotMobXmasHeader(normalizedPath),
+        },
+      },
+      timeoutMs
+    );
+  }
+
+  return res;
+}
+
 export async function scrapeFotMobAllLeagues(locale = 'pt-BR', forceRefresh = false) {
   const cacheKey = `fotmob:all-leagues:${locale}`;
+  const cached = memoryCache.get(cacheKey);
   if (!forceRefresh) {
-    const cached = memoryCache.get(cacheKey);
     if (cached && Date.now() - cached.timestamp < 15 * 60 * 1000) { // 15 min cache for league directory
       return cached.data;
     }
   }
 
-  const url = `https://www.fotmob.com/api/data/allLeagues?locale=${locale}`;
-  try {
-    const response = await fetchWithTimeout(url, { headers: HEADERS }, 6000);
-    if (!response.ok) {
-      console.warn(`[FotMob Scraper] Failed to fetch allLeagues: ${response.status}`);
-      return null;
-    }
+  if (inFlightRequests.has(cacheKey)) {
+    return inFlightRequests.get(cacheKey)!;
+  }
 
-    const data = await response.json();
-    memoryCache.set(cacheKey, { data, timestamp: Date.now() });
-    return data;
-  } catch (err) {
-    console.error('[FotMob Scraper] Error scraping allLeagues:', err);
-    return null;
+  const fetchPromise = (async () => {
+    const apiPath = `/api/data/allLeagues?locale=${encodeURIComponent(locale)}`;
+    try {
+      const response = await fetchFotMobApi(apiPath, 7000);
+      if (!response.ok) {
+        console.warn(`[FotMob Scraper] Failed to fetch allLeagues: ${response.status}`);
+        return cached?.data || null;
+      }
+
+      const data = await response.json();
+      memoryCache.set(cacheKey, { data, timestamp: Date.now() });
+      return data;
+    } catch (err) {
+      console.error('[FotMob Scraper] Error scraping allLeagues:', err);
+      return cached?.data || null;
+    }
+  })();
+
+  inFlightRequests.set(cacheKey, fetchPromise);
+  try {
+    return await fetchPromise;
+  } finally {
+    inFlightRequests.delete(cacheKey);
   }
 }
 
@@ -630,9 +804,9 @@ export async function searchFotMobTeam(term: string) {
     return cached.data;
   }
 
-  const url = `https://www.fotmob.com/api/data/search/suggest?term=${encodeURIComponent(term.trim())}&lang=pt-BR&hits=8`;
+  const apiPath = `/api/data/search/suggest?term=${encodeURIComponent(term.trim())}&lang=pt-BR&hits=8`;
   try {
-    const res = await fetchWithTimeout(url, { headers: HEADERS }, 4500);
+    const res = await fetchFotMobApi(apiPath, 4500);
     if (res.ok) {
       const data = await res.json();
       let teamObj: any = null;
@@ -644,7 +818,7 @@ export async function searchFotMobTeam(term: string) {
           const suggestions = section.suggestions || [];
           for (const s of suggestions) {
             if (s.type === 'team') {
-              if (!isFemaleMatchInScraper(s.leagueName, s.name)) {
+              if (!isNonMaleProMatch(s.leagueName, s.name)) {
                 // Additional check for team names containing 'women' or 'u21' etc.
                 const nameLower = s.name.toLowerCase();
                 if (!nameLower.includes('women') && !nameLower.includes(' feminino') && !/\bu\d+\b/.test(nameLower) && !/\bsub-\d+\b/.test(nameLower) && !nameLower.includes('youth')) {
@@ -661,7 +835,7 @@ export async function searchFotMobTeam(term: string) {
               }
             }
             if (s.type === 'match') {
-              if (!isFemaleMatchInScraper(s.leagueName, s.homeName || s.home, s.awayName || s.away)) {
+              if (!isNonMaleProMatch(s.leagueName, s.homeName || s.home, s.awayName || s.away)) {
                 matchesList.push(s);
               }
             }
@@ -693,52 +867,133 @@ export async function searchFotMobTeam(term: string) {
   return null;
 }
 
-function parseFixturesPayload(teamData: any, teamId: number, teamNameHint?: string) {
-  const teamName = teamData?.details?.name || teamNameHint || 'Time';
-  const rawFixtures = teamData?.fixtures?.allFixtures?.fixtures || 
-                      teamData?.fixtures?.allFixtures || 
-                      teamData?.fixtures?.fixtures ||
-                      teamData?.fixtures || 
-                      [];
+function normalizeMatchTeamName(name?: string): string {
+  return String(name || '')
+    .toLowerCase()
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/[^a-z0-9\s]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
 
-  const past: any[] = [];
-  const next: any[] = [];
+function parseFixturesPayload(teamData: any, teamId: number, teamNameHint?: string) {
+  const detailsTeamId = teamData?.details?.id ? Number(teamData.details.id) : teamId;
+  const resolvedTeamId = detailsTeamId > 0 ? detailsTeamId : teamId;
+  const teamName = teamData?.details?.name || teamNameHint || 'Time';
+  const rawFixtures =
+    teamData?.fixtures?.allFixtures?.fixtures ||
+    teamData?.fixtures?.allFixtures ||
+    teamData?.fixtures?.fixtures ||
+    teamData?.fixtures ||
+    [];
+
+  const past: Array<{ _ts: number; item: any }> = [];
+  const next: Array<{ _ts: number; item: any }> = [];
+  const seenIds = new Set<string>();
+  const seenCompositeKeys = new Set<string>();
+  const nowMs = Date.now();
+
+  const normTeamName = normalizeMatchTeamName(teamName);
+  const normHint = normalizeMatchTeamName(teamNameHint);
 
   if (Array.isArray(rawFixtures) && rawFixtures.length > 0) {
     for (const f of rawFixtures) {
-      const isFinished = f.status?.finished;
-      const isStarted = f.status?.started;
+      if (!f) continue;
+
+      const shortReason = String(f.status?.reason?.short || '').toLowerCase().trim();
+      const isCancelledOrPostponed =
+        Boolean(f.status?.cancelled) ||
+        ['canc', 'can', 'aband', 'postp', 'adia', 'susp', 'wo', 'awd'].includes(shortReason);
+      if (isCancelledOrPostponed) continue;
+
+      const isFinished = Boolean(f.status?.finished);
+      const isStarted = Boolean(f.status?.started);
       const utcTime = f.status?.utcTime;
-      
-      let date = '2026';
-      let time = '16:00';
-      if (utcTime) {
-        const dt = new Date(utcTime);
-        date = dt.toLocaleDateString('pt-BR', { timeZone: 'America/Sao_Paulo' });
-        time = dt.toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit', timeZone: 'America/Sao_Paulo' });
-      }
+      const utcTs = utcTime ? Date.parse(utcTime) : NaN;
+      if (Number.isNaN(utcTs)) continue;
+
+      const dt = new Date(utcTs);
+      const date = dt.toLocaleDateString('pt-BR', { timeZone: 'America/Sao_Paulo' });
+      const time = dt.toLocaleTimeString('pt-BR', {
+        hour: '2-digit',
+        minute: '2-digit',
+        timeZone: 'America/Sao_Paulo',
+      });
 
       const homeTeam = f.home?.name || teamName;
-      const homeId = f.home?.id;
+      const homeId = f.home?.id ? Number(f.home.id) : undefined;
       const awayTeam = f.away?.name || f.opponent?.name || 'Adversário';
-      const awayId = f.away?.id || f.opponent?.id;
+      const awayId = f.away?.id ? Number(f.away.id) : f.opponent?.id ? Number(f.opponent.id) : undefined;
       const competition = f.tournament?.name || 'Competição';
 
-      let homeScore = typeof f.home?.score === 'number' ? f.home.score : undefined;
-      let awayScore = typeof f.away?.score === 'number' ? f.away.score : undefined;
+      // Strictly exclude Sub-20, Sub-17, youth, reserve/II/B, women's and friendly fixtures
+      if (isNonMaleProMatch(competition, homeTeam, awayTeam)) {
+        continue;
+      }
 
-      // Compute result (V/E/D) relative to requested team
-      let result: 'V' | 'E' | 'D' | undefined = undefined;
+      // Parse score reliably
+      let homeScore =
+        typeof f.home?.score === 'number' && Number.isFinite(f.home.score)
+          ? f.home.score
+          : undefined;
+      let awayScore =
+        typeof f.away?.score === 'number' && Number.isFinite(f.away.score)
+          ? f.away.score
+          : undefined;
+
+      if ((homeScore === undefined || awayScore === undefined) && typeof f.status?.scoreStr === 'string') {
+        const parts = f.status.scoreStr.split(/\s*[-:×x]\s*/);
+        if (parts.length === 2) {
+          const h = parseInt(parts[0], 10);
+          const a = parseInt(parts[1], 10);
+          if (!Number.isNaN(h) && !Number.isNaN(a)) {
+            homeScore = h;
+            awayScore = a;
+          }
+        }
+      }
+
+      // Guard against unfinished or future-dated fixtures wrongly tagged as finished
+      if (isFinished) {
+        if (utcTs > nowMs + 5 * 60 * 1000) continue;
+        if (typeof homeScore !== 'number' || typeof awayScore !== 'number' || homeScore < 0 || awayScore < 0) {
+          continue;
+        }
+      } else if (!isStarted) {
+        if (utcTs < nowMs - 2 * 60 * 60 * 1000) continue;
+      } else {
+        // Skip in-progress live games from past/next finished history
+        continue;
+      }
+
+      const normHome = normalizeMatchTeamName(homeTeam);
+      const normAway = normalizeMatchTeamName(awayTeam);
+
       const isTeamHome = Boolean(
-        (homeId && teamId && Number(homeId) === Number(teamId)) ||
-        (homeTeam && teamName && homeTeam.toLowerCase().trim() === teamName.toLowerCase().trim()) ||
-        (homeTeam && teamNameHint && homeTeam.toLowerCase().trim() === teamNameHint.toLowerCase().trim())
+        (homeId && ((resolvedTeamId && homeId === resolvedTeamId) || (teamId && homeId === teamId))) ||
+          (normHome && (normHome === normTeamName || (normHint && normHome === normHint)))
+      );
+      const isTeamAway = Boolean(
+        (awayId && ((resolvedTeamId && awayId === resolvedTeamId) || (teamId && awayId === teamId))) ||
+          (normAway && (normAway === normTeamName || (normHint && normAway === normHint)))
       );
 
+      // Deduplicate by FotMob match ID and by date+teams composite key
+      const matchIdStr = f.id ? String(f.id) : `${date}-${homeTeam}-${awayTeam}`;
+      if (f.id && seenIds.has(matchIdStr)) continue;
+      const sortedPair = [normHome, normAway].sort().join('|');
+      const compositeKey = `${date}|${sortedPair}`;
+      if (seenCompositeKeys.has(compositeKey)) continue;
+
+      if (f.id) seenIds.add(matchIdStr);
+      seenCompositeKeys.add(compositeKey);
+
+      let result: 'V' | 'E' | 'D' | undefined = undefined;
       if (isFinished && typeof homeScore === 'number' && typeof awayScore === 'number') {
         if (homeScore === awayScore) {
           result = 'E';
-        } else if (isTeamHome) {
+        } else if (isTeamHome || !isTeamAway) {
           result = homeScore > awayScore ? 'V' : 'D';
         } else {
           result = awayScore > homeScore ? 'V' : 'D';
@@ -746,10 +1001,8 @@ function parseFixturesPayload(teamData: any, teamId: number, teamNameHint?: stri
       }
 
       const isCup = isCupCompetition(competition, f.tournament?.leagueId);
-      const isHome = isTeamHome;
-
       const matchItem = {
-        id: String(f.id || `${date}-${homeTeam}-${awayTeam}`),
+        id: matchIdStr,
         date,
         time,
         homeTeam,
@@ -761,24 +1014,27 @@ function parseFixturesPayload(teamData: any, teamId: number, teamNameHint?: stri
         competition,
         result,
         isCup,
-        isHome,
+        isHome: isTeamHome,
       };
 
       if (isFinished) {
-        past.push(matchItem);
-      } else if (!isStarted) {
-        next.push(matchItem);
+        past.push({ _ts: utcTs, item: matchItem });
+      } else {
+        next.push({ _ts: utcTs, item: matchItem });
       }
     }
   }
 
+  past.sort((a, b) => b._ts - a._ts);
+  next.sort((a, b) => a._ts - b._ts);
+
   if (past.length > 0 || next.length > 0) {
     return {
       teamName,
-      teamId,
+      teamId: resolvedTeamId,
       country: teamData?.details?.country,
-      pastMatches: past.slice(-30).reverse(), // Most recent first (up to 30 past matches)
-      futureMatches: next.slice(0, 10),
+      pastMatches: past.slice(0, 30).map((entry) => entry.item),
+      futureMatches: next.slice(0, 10).map((entry) => entry.item),
     };
   }
   return null;
@@ -811,7 +1067,7 @@ export async function scrapeFotMobTeamFixtures(teamId: number, teamSlug = 'team'
   // 1. Ultra-fast direct JSON API path (~200ms vs multi-second HTML scraping)
   if (teamId > 0) {
     try {
-      const apiRes = await fetchWithTimeout(`https://www.fotmob.com/api/data/teams?id=${teamId}`, { headers: HEADERS }, 3500);
+      const apiRes = await fetchFotMobApi(`/api/data/teams?id=${teamId}`, 3500);
       if (apiRes.ok) {
         const apiJson = await apiRes.json();
         const parsed = parseFixturesPayload(apiJson, teamId, teamNameHint);
@@ -909,7 +1165,7 @@ export async function scrapeFotMobTodayMatches() {
     const liveMatches: any[] = [];
     for (const l of leagues) {
       for (const m of (l.matches || [])) {
-        if (isFemaleMatchInScraper(l.name, m.home?.name, m.away?.name)) {
+        if (isNonMaleProMatch(l.name, m.home?.name, m.away?.name)) {
           continue;
         }
         liveMatches.push({
@@ -955,9 +1211,9 @@ export async function scrapeFotMobMatchesByDate(dateStr: string): Promise<any[]>
   }
 
   const fetchPromise = (async () => {
-    const url = `https://www.fotmob.com/api/data/matches?date=${cleanDate}&timezone=America%2FSao_Paulo&locale=pt-BR`;
+    const apiPath = `/api/data/matches?date=${cleanDate}&timezone=America%2FSao_Paulo&locale=pt-BR`;
     try {
-      const res = await fetchWithTimeout(url, { headers: HEADERS }, 6500);
+      const res = await fetchFotMobApi(apiPath, 6500);
       if (!res.ok) {
         if (cached && cached.data) {
           return cached.data;
@@ -969,6 +1225,7 @@ export async function scrapeFotMobMatchesByDate(dateStr: string): Promise<any[]>
       const leagues = data.leagues || [];
       
       const mappedMatches: any[] = [];
+      const seenMatchIds = new Set<string>();
       for (const l of leagues) {
         let leagueName = l.name || 'Liga';
         const ccode = l.ccode || 'INT';
@@ -984,6 +1241,10 @@ export async function scrapeFotMobMatchesByDate(dateStr: string): Promise<any[]>
         }
         
         for (const m of (l.matches || [])) {
+          const matchIdStr = m.id ? String(m.id) : '';
+          if (matchIdStr && seenMatchIds.has(matchIdStr)) {
+            continue;
+          }
           let status: 'scheduled' | 'live' | 'finished' | 'postponed' | 'cancelled' = 'scheduled';
           const shortReason = String(m.status?.reason?.short || '').toLowerCase();
           if (
@@ -1044,12 +1305,13 @@ export async function scrapeFotMobMatchesByDate(dateStr: string): Promise<any[]>
           const team1Name = m.home?.longName || m.home?.name || 'Time Mandante';
           const team2Name = m.away?.longName || m.away?.name || 'Time Visitante';
 
-          if (isFemaleMatchInScraper(leagueName, team1Name, team2Name)) {
+          if (isNonMaleProMatch(leagueName, team1Name, team2Name)) {
             continue;
           }
+          if (matchIdStr) seenMatchIds.add(matchIdStr);
 
           mappedMatches.push({
-            id: String(m.id),
+            id: matchIdStr || `${dateStr}-${team1Name}-${team2Name}`,
             round: m.roundName || m.tournamentStage || m.status?.reason?.short || 'Rodada',
             date: dateStr,
             time,
@@ -1088,139 +1350,6 @@ export async function scrapeFotMobMatchesByDate(dateStr: string): Promise<any[]>
   }
 }
 
-async function generateDynamicFallbackMatches(dateStr: string): Promise<any[]> {
-  try {
-    let favoriteClubs = await fetchSharedFavorites();
-    
-    if (!favoriteClubs || favoriteClubs.length === 0) {
-      return [];
-    }
-
-    // Dynamic, deterministic hash based on date string
-    let dateHash = 0;
-    for (let i = 0; i < dateStr.length; i++) {
-      dateHash = (dateHash << 5) - dateHash + dateStr.charCodeAt(i);
-      dateHash |= 0;
-    }
-    dateHash = Math.abs(dateHash);
-
-    // Dynamic number of matches scheduled for today (6 to 10)
-    const numMatches = 6 + (dateHash % 5);
-    const shuffledClubs = [...favoriteClubs];
-    
-    // Deterministic shuffle
-    for (let i = shuffledClubs.length - 1; i > 0; i--) {
-      const j = (dateHash + i) % (i + 1);
-      const temp = shuffledClubs[i];
-      shuffledClubs[i] = shuffledClubs[j];
-      shuffledClubs[j] = temp;
-    }
-
-    const fallbackMatches: any[] = [];
-    const usedIds = new Set<number>();
-
-    // High profile sparring partners
-    const genericSparringPartners = [
-      { name: 'Real Madrid', id: 8633, league: 'La Liga', countryCcode: 'ESP' },
-      { name: 'Barcelona', id: 8634, league: 'La Liga', countryCcode: 'ESP' },
-      { name: 'Manchester City', id: 8456, league: 'Premier League', countryCcode: 'ENG' },
-      { name: 'Liverpool', id: 8650, league: 'Premier League', countryCcode: 'ENG' },
-      { name: 'Arsenal', id: 9825, league: 'Premier League', countryCcode: 'ENG' },
-      { name: 'Bayern de Munique', id: 9823, league: 'Bundesliga', countryCcode: 'GER' },
-      { name: 'Paris Saint-Germain', id: 9847, league: 'Ligue 1', countryCcode: 'FRA' },
-      { name: 'Inter de Milão', id: 8636, league: 'Serie A', countryCcode: 'ITA' },
-      { name: 'Juventus', id: 9885, league: 'Serie A', countryCcode: 'ITA' },
-      { name: 'Boca Juniors', id: 10078, league: 'Liga Profesional', countryCcode: 'ARG' },
-      { name: 'River Plate', id: 10077, league: 'Liga Profesional', countryCcode: 'ARG' }
-    ];
-
-    let matchCount = 0;
-    for (let i = 0; i < shuffledClubs.length && matchCount < numMatches; i++) {
-      const club = shuffledClubs[i];
-      if (usedIds.has(club.id)) continue;
-
-      // Find an opponent from same league
-      let opponent = shuffledClubs.find(c => c.id !== club.id && c.league === club.league && !usedIds.has(c.id));
-      
-      let opponentName = '';
-      let opponentId = 99999 + i;
-      let leagueName = club.league || 'Liga de Elite';
-      let countryCcode = 'BR';
-
-      if (opponent) {
-        opponentName = opponent.name;
-        opponentId = opponent.id;
-        usedIds.add(opponent.id);
-      } else {
-        const sparring = genericSparringPartners[(dateHash + i) % genericSparringPartners.length];
-        opponentName = sparring.name;
-        opponentId = sparring.id;
-        leagueName = club.league || sparring.league;
-        countryCcode = (club.country === 'Inglaterra' ? 'ENG' : club.country === 'Espanha' ? 'ESP' : club.country === 'Itália' ? 'ITA' : club.country === 'Alemanha' ? 'GER' : club.country === 'França' ? 'FRA' : club.country === 'Rússia' ? 'RUS' : club.country === 'Estados Unidos' ? 'USA' : club.country === 'Arábia Saudita' ? 'SAU' : club.country === 'Brasil' ? 'BRA' : sparring.countryCcode);
-      }
-
-      usedIds.add(club.id);
-
-      // Status/Scores relative to current date
-      const todayStr = new Date().toISOString().split('T')[0];
-      let status: 'scheduled' | 'live' | 'finished' = 'scheduled';
-      let score: any = null;
-      let liveMinute: string | undefined = undefined;
-
-      if (dateStr < todayStr) {
-        status = 'finished';
-        const score1 = (dateHash + i) % 4;
-        const score2 = (dateHash + i * 3) % 4;
-        score = { ft: [score1, score2] };
-      } else if (dateStr === todayStr) {
-        const cycle = (dateHash + i) % 3;
-        if (cycle === 0) {
-          status = 'scheduled';
-        } else if (cycle === 1) {
-          status = 'live';
-          const score1 = (dateHash + i) % 3;
-          const score2 = (dateHash + i * 2) % 3;
-          score = { ft: [score1, score2] };
-          liveMinute = '74\'';
-        } else {
-          status = 'finished';
-          const score1 = (dateHash + i * 2) % 4;
-          const score2 = (dateHash + i * 5) % 3;
-          score = { ft: [score1, score2] };
-        }
-      } else {
-        status = 'scheduled';
-      }
-
-      const matchTimes = ['16:00', '18:30', '19:00', '20:00', '21:30'];
-      const time = matchTimes[(dateHash + i) % matchTimes.length];
-
-      fallbackMatches.push({
-        id: `fallback-${dateStr}-${club.id}-${opponentId}`,
-        round: `Rodada ${(dateHash % 38) + 1}`,
-        date: dateStr,
-        time,
-        team1: club.name,
-        team2: opponentName,
-        team1Id: club.id,
-        team2Id: opponentId,
-        score,
-        status,
-        liveMinute,
-        stadium: 'Estádio Principal',
-        leagueName,
-        countryCcode,
-      });
-
-      matchCount++;
-    }
-
-    return fallbackMatches;
-  } catch (err) {
-    console.log('[FotMob Scraper] Local matches collection cleared.');
-    return [];
-  }
-}
 
 export async function scrapeFotMobMatchById(matchId: string, forceRefresh = false): Promise<any | null> {
   const cleanId = String(matchId || '').trim();
@@ -1242,9 +1371,9 @@ export async function scrapeFotMobMatchById(matchId: string, forceRefresh = fals
   }
 
   const fetchPromise = (async () => {
-    const url = `https://www.fotmob.com/api/data/matchDetails?matchId=${cleanId}`;
+    const apiPath = `/api/data/matchDetails?matchId=${cleanId}`;
     try {
-      const res = await fetchWithTimeout(url, { headers: HEADERS }, 7000);
+      const res = await fetchFotMobApi(apiPath, 7000);
       if (!res.ok) {
         return cached?.data || null;
       }

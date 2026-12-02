@@ -39,13 +39,7 @@ import {
   handleBetResultNotification,
   startNotificationDaemon
 } from './server/notifications';
-import {
-  getAutoBetConfig,
-  updateAutoBetConfig,
-  getAutoBetPreview,
-  runDailyAutoBetting,
-  syncPendingBetsInBackground,
-} from './server/autoBetting';
+import { syncPendingBetsInBackground } from './server/betSyncService';
 import { getBrasiliaTodayStr } from './src/utils/dateUtils';
 
 const app = express();
@@ -163,91 +157,6 @@ app.post('/api/user-bankroll', async (req, res) => {
     }
     const success = await saveUserBankroll(initialCapital);
     res.json({ success });
-  } catch (err: any) {
-    res.status(500).json({ success: false, error: err.message });
-  }
-});
-
-// API: Auto-Betting Daily Ticket Automation
-app.get('/api/auto-bet/config', async (req, res) => {
-  try {
-    const config = await getAutoBetConfig();
-    if (req.query.preview === '0') {
-      return res.json({ success: true, config });
-    }
-    const dateStr = (req.query.date as string) || getBrasiliaTodayStr();
-    const modeOverride =
-      req.query.mode === 'away'
-        ? 'away'
-        : req.query.mode === 'home'
-        ? 'home'
-        : req.query.mode === 'all'
-        ? 'all'
-        : undefined;
-    const preview = await getAutoBetPreview(
-      dateStr,
-      modeOverride ? { ...config, mode: modeOverride } : undefined
-    );
-    res.json({ success: true, config, preview });
-  } catch (err: any) {
-    res.status(500).json({ success: false, error: err.message });
-  }
-});
-
-app.post('/api/auto-bet/config', async (req, res) => {
-  try {
-    const body = req.body || {};
-    const skipRun = Boolean(body.skipRun);
-    const { skipRun: _ignored, date: bodyDate, ...configPayload } = body;
-    const config = await updateAutoBetConfig(configPayload);
-    let runResult: any = null;
-    if (config.enabled && !skipRun) {
-      const targetDate = typeof bodyDate === 'string' && bodyDate ? bodyDate : getBrasiliaTodayStr();
-      runResult = await runDailyAutoBetting({ dateStr: targetDate, manualTrigger: false });
-      const syncRes = await syncPendingBetsInBackground();
-      if (syncRes.settledBets.length > 0) {
-        for (const settled of syncRes.settledBets) {
-          handleBetResultNotification(settled).catch(() => {});
-        }
-      }
-    }
-    const updatedConfig = await getAutoBetConfig();
-    const preview = skipRun
-      ? undefined
-      : runResult?.preview || (await getAutoBetPreview(getBrasiliaTodayStr()));
-    res.json({
-      success: true,
-      config: updatedConfig,
-      createdBets: runResult?.createdBets || [],
-      skippedReason: runResult?.skippedReason,
-      preview,
-    });
-  } catch (err: any) {
-    res.status(500).json({ success: false, error: err.message });
-  }
-});
-
-app.post('/api/auto-bet/run-now', async (req, res) => {
-  try {
-    const body = req.body || {};
-    const dateStr = typeof body.date === 'string' && body.date ? body.date : getBrasiliaTodayStr();
-    const runResult = await runDailyAutoBetting({ dateStr, manualTrigger: true });
-    const syncRes = await syncPendingBetsInBackground();
-    if (syncRes.settledBets.length > 0) {
-      for (const settled of syncRes.settledBets) {
-        handleBetResultNotification(settled).catch(() => {});
-      }
-    }
-    const config = await getAutoBetConfig();
-    res.json({
-      success: runResult.success,
-      config,
-      date: runResult.date,
-      createdBets: runResult.createdBets,
-      updatedBetsCount: syncRes.updatedCount,
-      skippedReason: runResult.skippedReason,
-      preview: runResult.preview,
-    });
   } catch (err: any) {
     res.status(500).json({ success: false, error: err.message });
   }
@@ -681,9 +590,9 @@ const _legacyFallbackFavorites = [
       { id: 10253, name: 'Vissel Kobe', country: 'Japão', league: 'J1 League' },
       { id: 10254, name: 'Kashima Antlers', country: 'Japão', league: 'J1 League' },
       { id: 10255, name: 'Kashiwa Reysol', country: 'Japão', league: 'J1 League' },
-      { id: 10256, name: 'Daejeon Citizen', country: 'Coreia do Sul', league: 'K League 1' },
-      { id: 10257, name: 'Jeonbuk Motors', country: 'Coreia do Sul', league: 'K League 1' },
-      { id: 10258, name: 'RSB Berkane', country: 'Marrocos', league: 'Botola Pro' },
+      { id: 133900, name: 'Daejeon Citizen', country: 'Coreia do Sul', league: 'K League 1' },
+      { id: 46038, name: 'Jeonbuk Motors', country: 'Coreia do Sul', league: 'K League 1' },
+      { id: 316652, name: 'RSB Berkane', country: 'Marrocos', league: 'Botola Pro' },
       { id: 10259, name: 'FAR Rabat', country: 'Marrocos', league: 'Botola Pro' },
       { id: 10262, name: 'Wydad Casablanca', country: 'Marrocos', league: 'Botola Pro' },
       { id: 9948, name: 'Shakhtar Donetsk', country: 'Ucrânia', league: 'Premier League' },
@@ -703,7 +612,7 @@ const _legacyFallbackFavorites = [
       { id: 9962, name: 'Vikingur', country: 'Islândia', league: 'Bestadeild' },
       { id: 9963, name: 'KuPS', country: 'Finlândia', league: 'Veikkausliiga' },
       { id: 9964, name: 'Inter Turku', country: 'Finlândia', league: 'Veikkausliiga' },
-      { id: 9965, name: 'HJK Helsinki', country: 'Finlândia', league: 'Veikkausliiga' },
+      { id: 9861, name: 'HJK Helsinki', country: 'Finlândia', league: 'Veikkausliiga' },
       { id: 9966, name: 'Ilves', country: 'Finlândia', league: 'Veikkausliiga' },
       { id: 9967, name: 'SJK', country: 'Finlândia', league: 'Veikkausliiga' },
       { id: 8635, name: 'Anderlecht', country: 'Bélgica', league: 'Belgian Pro League' },
@@ -864,9 +773,17 @@ app.get('/api/fotmob/search-team', async (req, res) => {
 // In-memory cache of favorite teams' real fixtures loaded from disk
 const favoriteMatchesCachePath = path.join(process.cwd(), 'server', 'favoriteMatchesCache.json');
 let fileFavoriteMatchesCache: Record<string | number, any[]> = {};
+const favoriteMatchesUpdatedAt = new Map<string, number>();
+const FAVORITE_BATCH_CACHE_TTL_MS = 20 * 60 * 1000;
+
 try {
   if (fs.existsSync(favoriteMatchesCachePath)) {
+    const stat = fs.statSync(favoriteMatchesCachePath);
     fileFavoriteMatchesCache = JSON.parse(fs.readFileSync(favoriteMatchesCachePath, 'utf-8'));
+    const diskTs = stat.mtimeMs || Date.now();
+    for (const key of Object.keys(fileFavoriteMatchesCache)) {
+      favoriteMatchesUpdatedAt.set(key, diskTs);
+    }
     console.log(`[Cache] Loaded ${Object.keys(fileFavoriteMatchesCache).length} cached favorite teams entries from disk`);
   }
 } catch (e) {
@@ -887,13 +804,19 @@ function saveFavoriteMatchesCacheDebounced() {
 
 function updateFavoriteMatchesCache(teamId: number | string, matches: any[], teamName?: string) {
   if (!matches || !Array.isArray(matches) || matches.length === 0) return;
+  const now = Date.now();
   fileFavoriteMatchesCache[teamId] = matches;
   fileFavoriteMatchesCache[String(teamId)] = matches;
+  favoriteMatchesUpdatedAt.set(String(teamId), now);
   if (teamName) {
     const norm = teamName.toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '').trim();
     fileFavoriteMatchesCache[norm] = matches;
+    favoriteMatchesUpdatedAt.set(norm, now);
     const clean = norm.replace(/\b(fc|sc|cf|ac|as|sk|afc|vfl|vfb|rb)\b/gi, '').replace(/\s+/g, ' ').trim();
-    if (clean) fileFavoriteMatchesCache[clean] = matches;
+    if (clean) {
+      fileFavoriteMatchesCache[clean] = matches;
+      favoriteMatchesUpdatedAt.set(clean, now);
+    }
   }
   saveFavoriteMatchesCacheDebounced();
 }
@@ -949,21 +872,76 @@ app.post('/api/fotmob/batch-teams', async (req, res) => {
     return res.json({ teamsData: {} });
   }
 
+  // Deduplicate incoming teams list by numeric id or normalized name
+  const uniqueTeams: any[] = [];
+  const seenTeamKeys = new Set<string>();
+  for (const t of teams) {
+    if (!t) continue;
+    const tId = t.id ? Number(t.id) : 0;
+    const normHint = t.name
+      ? String(t.name).toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '').trim()
+      : '';
+    const key = tId > 0 ? `id:${tId}` : normHint ? `name:${normHint}` : '';
+    if (!key || seenTeamKeys.has(key)) continue;
+    seenTeamKeys.add(key);
+    uniqueTeams.push(t);
+  }
+
   const results: Record<string | number, any[]> = {};
   const chunkSize = 8;
+  const now = Date.now();
 
-  for (let i = 0; i < teams.length; i += chunkSize) {
-    const chunk = teams.slice(i, i + chunkSize);
+  const assignResultAliases = (matches: any[], tId: number, origId: any, normHint: string, resolvedName?: string) => {
+    if (tId) {
+      results[tId] = matches;
+      results[String(tId)] = matches;
+    }
+    if (origId) {
+      results[origId] = matches;
+      results[String(origId)] = matches;
+    }
+    if (normHint) {
+      results[normHint] = matches;
+      const clean = normHint.replace(/\b(fc|sc|cf|ac|as|sk|afc|vfl|vfb|rb)\b/gi, '').replace(/\s+/g, ' ').trim();
+      if (clean) results[clean] = matches;
+    }
+    if (resolvedName) {
+      const normData = resolvedName.toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '').trim();
+      results[normData] = matches;
+    }
+  };
+
+  for (let i = 0; i < uniqueTeams.length; i += chunkSize) {
+    const chunk = uniqueTeams.slice(i, i + chunkSize);
     await Promise.all(
       chunk.map(async (t) => {
         try {
           let tId = t.id ? Number(t.id) : 0;
           const nameHint = t.name || '';
-          const normHint = nameHint ? nameHint.toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g, "").trim() : '';
+          const normHint = nameHint
+            ? nameHint.toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '').trim()
+            : '';
 
-          const existingMatches = (tId && fileFavoriteMatchesCache[tId]) || 
-                                  (tId && fileFavoriteMatchesCache[String(tId)]) || 
-                                  (normHint && fileFavoriteMatchesCache[normHint]);
+          const existingMatches =
+            (tId && fileFavoriteMatchesCache[tId]) ||
+            (tId && fileFavoriteMatchesCache[String(tId)]) ||
+            (normHint && fileFavoriteMatchesCache[normHint]);
+
+          const cachedTs =
+            (tId && favoriteMatchesUpdatedAt.get(String(tId))) ||
+            (normHint && favoriteMatchesUpdatedAt.get(normHint)) ||
+            0;
+
+          if (
+            existingMatches &&
+            Array.isArray(existingMatches) &&
+            existingMatches.length > 0 &&
+            cachedTs > 0 &&
+            now - cachedTs < FAVORITE_BATCH_CACHE_TTL_MS
+          ) {
+            assignResultAliases(existingMatches, tId, t.id, normHint);
+            return;
+          }
 
           if ((!tId || tId <= 0) && nameHint) {
             const searchRes = await searchFotMobTeam(nameHint);
@@ -972,40 +950,16 @@ app.post('/api/fotmob/batch-teams', async (req, res) => {
             }
           }
           if (tId && tId > 0) {
-            // Reuses the exact same live FotMob scraper function as /api/fotmob/team/:id with in-memory caching
             const data = await scrapeFotMobTeamFixtures(tId, 'team', false, nameHint);
             if (data && Array.isArray(data.pastMatches) && data.pastMatches.length > 0) {
-              results[tId] = data.pastMatches;
-              results[String(tId)] = data.pastMatches;
-              if (t.id) {
-                results[t.id] = data.pastMatches;
-                results[String(t.id)] = data.pastMatches;
-              }
+              assignResultAliases(data.pastMatches, tId, t.id, normHint, data.teamName);
               updateFavoriteMatchesCache(tId, data.pastMatches, data.teamName || nameHint);
-              if (nameHint) {
-                const norm = nameHint.toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g, "").trim();
-                results[norm] = data.pastMatches;
-                const clean = norm.replace(/\b(fc|sc|cf|ac|as|sk|afc|vfl|vfb|rb)\b/gi, '').replace(/\s+/g, ' ').trim();
-                if (clean) results[clean] = data.pastMatches;
-              }
-              if (data.teamName) {
-                const normData = data.teamName.toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g, "").trim();
-                results[normData] = data.pastMatches;
-              }
             }
           }
 
           // Fallback to cached matches if live fetch returned nothing (e.g. temporary network glitch)
           if ((!results[tId] || results[tId].length === 0) && existingMatches && Array.isArray(existingMatches) && existingMatches.length > 0) {
-            if (tId) {
-              results[tId] = existingMatches;
-              results[String(tId)] = existingMatches;
-            }
-            if (t.id) {
-              results[t.id] = existingMatches;
-              results[String(t.id)] = existingMatches;
-            }
-            if (normHint) results[normHint] = existingMatches;
+            assignResultAliases(existingMatches, tId, t.id, normHint);
           }
         } catch (err) {
           // Proceed with remaining teams

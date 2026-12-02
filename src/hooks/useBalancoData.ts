@@ -2,8 +2,8 @@ import { useState, useEffect, useMemo, useRef } from 'react';
 import { BetItem, Match } from '../types';
 import { calculateBankrollStats, calculateBetProfit, syncBetWithMatches } from '../utils/betSync';
 
-const LOCAL_STORAGE_BETS_KEY = 'topzclubs_balanco_bets_v1';
-const LOCAL_STORAGE_BANKROLL_KEY = 'topzclubs_balanco_bankroll_v1';
+const LOCAL_STORAGE_BETS_KEY = 'topzclubs_balanco_bets_v2';
+const LOCAL_STORAGE_BANKROLL_KEY = 'topzclubs_balanco_bankroll_v2';
 
 function normalizeBetDateStr(dateStr?: string): string {
   if (!dateStr) return '';
@@ -49,6 +49,7 @@ export function useBalancoData(
 ) {
   const [bets, setBets] = useState<BetItem[]>(() => {
     try {
+      localStorage.removeItem('topzclubs_balanco_bets_v1');
       const saved = localStorage.getItem(LOCAL_STORAGE_BETS_KEY);
       if (saved) {
         const parsed = JSON.parse(saved);
@@ -62,13 +63,14 @@ export function useBalancoData(
 
   const [initialCapital, setInitialCapital] = useState<number>(() => {
     try {
+      localStorage.removeItem('topzclubs_balanco_bankroll_v1');
       const saved = localStorage.getItem(LOCAL_STORAGE_BANKROLL_KEY);
       if (saved) {
         const val = parseFloat(saved);
         if (!isNaN(val)) return val;
       }
     } catch {}
-    return 26.0;
+    return 0;
   });
 
   const [notification, setNotification] = useState<{ message: string; type: 'success' | 'info' } | null>(null);
@@ -111,7 +113,7 @@ export function useBalancoData(
     }
   };
 
-  // Sync with Supabase on mount + periodic background refresh for auto-generated tickets & GREEN/RED updates
+  // Sync with Supabase on mount + periodic background refresh for manual GREEN/RED updates
   useEffect(() => {
     if (!enabled) return;
     let isMounted = true;

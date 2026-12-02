@@ -10,15 +10,9 @@ import {
   RefreshCw,
   Home,
   Plane,
-  Bot,
-  Zap,
-  Hand,
-  Minus,
   Clock,
 } from 'lucide-react';
 import {
-  AutoBetConfig,
-  AutoBetMarketOption,
   BetItem,
   BetStatus,
   BetFormat,
@@ -41,22 +35,14 @@ import {
   resolveOfficialMatchResult,
   syncBetWithMatches,
 } from '../utils/betSync';
-import {
-  DEFAULT_AUTO_BET_CONFIG,
-  buildAutoBetItemsFromChunks,
-  chunkMatchesIntoTickets,
-} from '../utils/autoBetBuilder';
 import { TeamCrest } from './TeamCrest';
 import { MatchupPill } from './MatchupPill';
-import { isMatchInFavorites } from '../data/curatedSchedule';
 import { isFemaleOrWomensMatch } from '../utils/femaleFilter';
 import { isTeamNameInFavorites, normalizeTeamName, USER_FAVORITE_CLUBS_DATA } from '../data/favoriteClubs';
 import {
   filterTeamPastMatches,
   calculateTeamEmojis,
   getEndingFireStreak,
-  getEndingLossStreak,
-  generateFallbackTeamMatches,
   getOrComputeTeamEmojis,
 } from '../utils/competitionFilter';
 import { getTeamId } from '../utils/teamCrests';
@@ -66,10 +52,8 @@ interface BetModalProps {
   isOpen: boolean;
   onClose: () => void;
   onSave: (bet: BetItem) => void;
-  onSaveMultiple?: (bets: BetItem[], customMessage?: string) => Promise<void> | void;
   onDelete?: (id: string) => void;
   initialBet?: BetItem | null;
-  initialBuildMode?: 'manual' | 'auto';
   existingBets?: BetItem[];
   supabaseFavorites?: { id: number; name: string; country?: string; league?: string }[];
   teamForms?: Record<string | number, string[]>;
@@ -77,9 +61,6 @@ interface BetModalProps {
   filters?: MatchFilters;
   dateMatches?: Match[];
   selectedDate?: string;
-  autoBetConfig?: AutoBetConfig | null;
-  onAutoBetConfigUpdated?: (config: AutoBetConfig, message?: string) => Promise<void> | void;
-  onOpenAutoBet?: () => void;
 }
 
 interface MatchSelectionRowProps {
@@ -384,10 +365,8 @@ export const BetModal: React.FC<BetModalProps> = ({
   isOpen,
   onClose,
   onSave,
-  onSaveMultiple,
   onDelete,
   initialBet,
-  initialBuildMode = 'manual',
   existingBets = [],
   supabaseFavorites,
   teamForms,
@@ -395,34 +374,8 @@ export const BetModal: React.FC<BetModalProps> = ({
   filters,
   dateMatches,
   selectedDate,
-  autoBetConfig,
-  onAutoBetConfigUpdated,
 }) => {
   const isEditing = !!initialBet;
-
-  // Build Mode: Manual vs Automação (inside Adicionar Aposta)
-  const [buildMode, setBuildMode] = useState<'manual' | 'auto'>(
-    initialBet ? 'manual' : initialBuildMode
-  );
-
-  // Automation Config States (integrated inside Adicionar Aposta)
-  const [autoEnabled, setAutoEnabled] = useState<boolean>(
-    autoBetConfig?.updatedAt ? Boolean(autoBetConfig.enabled) : true
-  );
-  const [autoMarket, setAutoMarket] = useState<AutoBetMarketOption>(
-    autoBetConfig?.market ?? 'OVER_1_5'
-  );
-  const [autoGamesPerTicket, setAutoGamesPerTicket] = useState<number>(
-    Math.max(1, Math.min(3, autoBetConfig?.maxGamesPerTicket ?? 3))
-  );
-  const [autoTicketCountMode, setAutoTicketCountMode] = useState<'auto' | 'custom'>(
-    autoBetConfig?.ticketCount && autoBetConfig.ticketCount > 0 ? 'custom' : 'auto'
-  );
-  const [autoCustomTicketCount, setAutoCustomTicketCount] = useState<number>(
-    autoBetConfig?.ticketCount && autoBetConfig.ticketCount > 0 ? autoBetConfig.ticketCount : 1
-  );
-  const [isAutomating, setIsAutomating] = useState<boolean>(false);
-  const [isSavingAutoConfig, setIsSavingAutoConfig] = useState<boolean>(false);
 
   // Form states
   const [date, setDate] = useState<string>(() => {
@@ -437,6 +390,7 @@ export const BetModal: React.FC<BetModalProps> = ({
   const [amount, setAmount] = useState<string>('20.00');
   const [isDeleting, setIsDeleting] = useState<boolean>(false);
   const [deleteConfirm, setDeleteConfirm] = useState<boolean>(false);
+  const [formError, setFormError] = useState<string | null>(null);
 
   // Synchronized Matches State for selected date
   const [dayMatches, setDayMatches] = useState<Match[]>([]);
@@ -453,72 +407,22 @@ export const BetModal: React.FC<BetModalProps> = ({
   const [oddsAvailability, setOddsAvailability] = useState<Record<string | number, { bet365: boolean; betano: boolean }>>({});
   const fetchedTeamsRef = React.useRef<Set<string | number>>(new Set());
 
-  // Sync mode & filters when modal opens
+  // Reset filters when modal opens
   useEffect(() => {
     if (!isOpen) return;
-    const nextBuildMode = initialBet ? 'manual' : initialBuildMode;
-    setBuildMode(nextBuildMode);
+    setMandoFilter('all');
+    setQuickFilter(null);
+    setFireCountFilter(0);
+    setFormError(null);
+  }, [isOpen, initialBet]);
 
-    if (nextBuildMode === 'auto') {
-      const cfg = autoBetConfig || DEFAULT_AUTO_BET_CONFIG;
-      setMandoFilter(cfg.mode === 'away' ? 'away' : cfg.mode === 'all' ? 'all' : 'home');
-      const fireVal = cfg.fireCountFilter || 0;
-      setQuickFilter(fireVal > 0 ? 'foguinho' : null);
-      setFireCountFilter(fireVal);
-    } else {
-      setMandoFilter('all');
-      setQuickFilter(null);
-      setFireCountFilter(0);
-    }
-  }, [isOpen, initialBet, initialBuildMode]);
-
-  // Reset fire count filter only when user switches date manually while modal is open
+  // Reset fire count filter when user switches date while modal is open
   useEffect(() => {
     if (!isOpen) return;
-    if (buildMode === 'manual') {
-      setQuickFilter(null);
-      setFireCountFilter(0);
-    }
+    setQuickFilter(null);
+    setFireCountFilter(0);
+    setFormError(null);
   }, [date]);
-
-  // Load latest auto-bet config from server when modal opens (if creating new bet)
-  useEffect(() => {
-    if (!isOpen || initialBet) return;
-    let cancelled = false;
-
-    fetch('/api/auto-bet/config?preview=0')
-      .then((res) => res.json())
-      .then((data) => {
-        if (cancelled) return;
-        if (data && data.success && data.config) {
-          const cfg: AutoBetConfig = data.config;
-          const hasBeenConfigured = Boolean(cfg.updatedAt);
-          setAutoEnabled(hasBeenConfigured ? Boolean(cfg.enabled) : true);
-          setAutoMarket(cfg.market || 'OVER_1_5');
-          setAutoGamesPerTicket(Math.max(1, Math.min(3, cfg.maxGamesPerTicket || 3)));
-          if (cfg.ticketCount && cfg.ticketCount > 0) {
-            setAutoTicketCountMode('custom');
-            setAutoCustomTicketCount(cfg.ticketCount);
-          } else {
-            setAutoTicketCountMode('auto');
-          }
-          if (initialBuildMode === 'auto') {
-            setBookmaker(cfg.bookmaker === 'Bet365' ? 'Bet365' : 'Betano');
-            setAmount(String(cfg.stake ?? 20));
-            setOdd(String(cfg.defaultOdd ?? 2.0));
-            setMandoFilter(cfg.mode === 'away' ? 'away' : cfg.mode === 'all' ? 'all' : 'home');
-            const fireVal = cfg.fireCountFilter || 0;
-            setQuickFilter(fireVal > 0 ? 'foguinho' : null);
-            setFireCountFilter(fireVal);
-          }
-        }
-      })
-      .catch(() => {});
-
-    return () => {
-      cancelled = true;
-    };
-  }, [isOpen, initialBet, initialBuildMode]);
 
   // Load user favorites from Supabase API (or fallback to master list) when modal opens
   useEffect(() => {
@@ -580,40 +484,20 @@ export const BetModal: React.FC<BetModalProps> = ({
       setLegs(initialBet.legs || []);
     } else {
       const defaultDate = selectedDate || getBrasiliaTodayStr();
-      const cfg = autoBetConfig;
       setDate(defaultDate);
-      setBookmaker(
-        initialBuildMode === 'auto' && cfg?.bookmaker
-          ? cfg.bookmaker === 'Bet365'
-            ? 'Bet365'
-            : 'Betano'
-          : 'Betano'
-      );
+      setBookmaker('Betano');
       setTitle('');
-      setOdd(
-        initialBuildMode === 'auto' && cfg?.defaultOdd
-          ? String(cfg.defaultOdd)
-          : '2.00'
-      );
+      setOdd('2.00');
       setSport('Futebol');
       setStatus('Pendente');
       setFormat('Simples');
-      setAmount(
-        initialBuildMode === 'auto' && cfg?.stake
-          ? String(cfg.stake)
-          : '20.00'
-      );
+      setAmount('20.00');
       setDeleteConfirm(false);
       setSelectedMatchIds([]);
       setLegs([]);
-      if (cfg) {
-        setAutoEnabled(cfg.updatedAt ? Boolean(cfg.enabled) : true);
-        setAutoMarket(cfg.market || 'OVER_1_5');
-        setAutoGamesPerTicket(Math.max(1, Math.min(3, cfg.maxGamesPerTicket || 3)));
-      }
     }
     setIsDeleting(false);
-  }, [initialBet, isOpen, selectedDate, initialBuildMode]);
+  }, [initialBet, isOpen, selectedDate]);
 
 
   // Keep existing legs synchronized with latest official scores from all available sources
@@ -843,11 +727,6 @@ export const BetModal: React.FC<BetModalProps> = ({
       else if (lower && (combinedRawMatches as any)[lower]?.length) raw = (combinedRawMatches as any)[lower];
       else if (dictId && combinedRawMatches[dictId]?.length) raw = combinedRawMatches[dictId];
       else if (dictId && (combinedRawMatches as any)[String(dictId)]?.length) raw = (combinedRawMatches as any)[String(dictId)];
-
-      if (!raw || raw.length === 0) {
-        const resId = effectiveId || 10000;
-        raw = generateFallbackTeamMatches(teamName, resId);
-      }
 
       if (raw && raw.length > 0) {
         const effectiveFilters = filters || DEFAULT_MATCH_FILTERS;
@@ -1098,79 +977,6 @@ export const BetModal: React.FC<BetModalProps> = ({
     return streakMatches;
   }, [streakMatches]);
 
-  // Deduplicated pool for automation (garante que nenhum time ou confronto apareça repetido entre bilhetes)
-  const autoEligibleItems = React.useMemo(() => {
-    const seenIds = new Set<string>();
-    const seenTeams = new Set<string>();
-    const list: typeof displayedMatchItems = [];
-
-    for (const item of displayedMatchItems) {
-      const m = item.match;
-      const mId = m.id ? String(m.id) : '';
-      const n1 = normalizeTeamName(m.team1 || '');
-      const n2 = normalizeTeamName(m.team2 || '');
-      if (mId && seenIds.has(mId)) continue;
-      if ((n1 && seenTeams.has(n1)) || (n2 && seenTeams.has(n2))) continue;
-
-      if (mId) seenIds.add(mId);
-      if (n1) seenTeams.add(n1);
-      if (n2) seenTeams.add(n2);
-      list.push(item);
-    }
-
-    // Prioritize higher fire streak, then earliest kickoff time
-    return [...list].sort((a, b) => {
-      const fireA =
-        mandoFilter === 'home'
-          ? a.streakFire1
-          : mandoFilter === 'away'
-          ? a.streakFire2
-          : Math.max(a.streakFire1, a.streakFire2);
-      const fireB =
-        mandoFilter === 'home'
-          ? b.streakFire1
-          : mandoFilter === 'away'
-          ? b.streakFire2
-          : Math.max(b.streakFire1, b.streakFire2);
-      if (fireB !== fireA) return fireB - fireA;
-      return String(a.match.time || '99:99').localeCompare(String(b.match.time || '99:99'));
-    });
-  }, [displayedMatchItems, mandoFilter]);
-
-  const maxPossibleAutoTickets = React.useMemo(() => {
-    if (autoEligibleItems.length === 0) return 0;
-    const perTicket = Math.max(1, Math.min(3, autoGamesPerTicket));
-    return Math.ceil(autoEligibleItems.length / perTicket);
-  }, [autoEligibleItems.length, autoGamesPerTicket]);
-
-  const effectiveAutoTicketCount = React.useMemo(() => {
-    if (maxPossibleAutoTickets === 0) return 0;
-    if (autoTicketCountMode === 'auto') return maxPossibleAutoTickets;
-    return Math.max(1, Math.min(maxPossibleAutoTickets, autoCustomTicketCount));
-  }, [maxPossibleAutoTickets, autoTicketCountMode, autoCustomTicketCount]);
-
-  const plannedAutoChunks = React.useMemo(() => {
-    if (autoEligibleItems.length === 0 || effectiveAutoTicketCount === 0) return [];
-    return chunkMatchesIntoTickets(
-      autoEligibleItems,
-      autoGamesPerTicket,
-      effectiveAutoTicketCount
-    );
-  }, [autoEligibleItems, autoGamesPerTicket, effectiveAutoTicketCount]);
-
-  const plannedBreakdownSummary = React.useMemo(() => {
-    if (plannedAutoChunks.length === 0) return '0 bilhetes';
-    const counts = plannedAutoChunks.map((c) => c.length);
-    const triples = counts.filter((n) => n === 3).length;
-    const doubles = counts.filter((n) => n === 2).length;
-    const singles = counts.filter((n) => n === 1).length;
-    const parts: string[] = [];
-    if (triples > 0) parts.push(`${triples} tripla${triples > 1 ? 's' : ''}`);
-    if (doubles > 0) parts.push(`${doubles} dupla${doubles > 1 ? 's' : ''}`);
-    if (singles > 0) parts.push(`${singles} simples`);
-    return parts.join(' + ');
-  }, [plannedAutoChunks]);
-
   const displayedMatchIdsKey = React.useMemo(() => {
     return streakMatches.map((item) => item.match.id).sort().join(',') + '_' + date;
   }, [streakMatches, date]);
@@ -1231,6 +1037,7 @@ export const BetModal: React.FC<BetModalProps> = ({
       let nextIds: string[];
 
       if (isSelected) {
+        setFormError(null);
         nextIds = prevIds.filter((id) => id !== match.id);
       } else {
         const matchItem = matchesWithStreakInfo.find((item) => String(item.match.id) === String(match.id));
@@ -1244,7 +1051,7 @@ export const BetModal: React.FC<BetModalProps> = ({
 
         if ((t1 && usedInOtherBets.usedTeams.has(t1)) || (t2 && usedInOtherBets.usedTeams.has(t2)) || isMatchAlreadyUsedInOtherBet(match)) {
           const usedTeam = (t1 && usedInOtherBets.usedTeams.has(t1)) ? match.team1 : match.team2;
-          alert(`O time "${usedTeam}" já está vinculado a outro bilhete na data selecionada! No mesmo dia, cada clube favorito só pode aparecer em um único bilhete.`);
+          setFormError(`O time "${usedTeam}" já está vinculado a outro bilhete na data selecionada. Cada clube favorito só pode aparecer em um único bilhete por dia.`);
           return prevIds;
         }
 
@@ -1258,14 +1065,15 @@ export const BetModal: React.FC<BetModalProps> = ({
 
         if ((t1 && currentSelectedTeams.has(t1)) || (t2 && currentSelectedTeams.has(t2))) {
           const dupTeam = (t1 && currentSelectedTeams.has(t1)) ? match.team1 : match.team2;
-          alert(`O time "${dupTeam}" já foi selecionado neste bilhete! Cada time só pode aparecer uma vez.`);
+          setFormError(`O time "${dupTeam}" já foi selecionado neste bilhete. Cada time só pode aparecer uma vez.`);
           return prevIds;
         }
 
         if (prevIds.length >= 5) {
-          alert('Você pode selecionar no máximo 5 jogos para uma aposta.');
+          setFormError('Você pode selecionar no máximo 5 jogos para uma aposta.');
           return prevIds;
         }
+        setFormError(null);
         nextIds = [...prevIds, match.id];
       }
 
@@ -1334,135 +1142,16 @@ export const BetModal: React.FC<BetModalProps> = ({
   // Profit calculation based on status (Centralized formula)
   const calculatedProfit = calculateBetProfit(status, parsedAmount, parsedOdd);
 
-  const buildConfigPayload = (): AutoBetConfig => ({
-    enabled: autoEnabled,
-    mode: mandoFilter,
-    bookmaker,
-    market: autoMarket,
-    stake: Math.max(1, parsedAmount || 20),
-    defaultOdd: Math.max(1.01, parsedOdd || 2.0),
-    maxGamesPerTicket: Math.max(1, Math.min(3, autoGamesPerTicket)),
-    fireCountFilter: quickFilter === 'foguinho' ? fireCountFilter : 0,
-    ticketCount: autoTicketCountMode === 'custom' ? effectiveAutoTicketCount : null,
-  });
-
-  const persistAutoConfig = async (
-    cfgPayload: AutoBetConfig,
-    toastMessage?: string
-  ) => {
-    try {
-      const res = await fetch('/api/auto-bet/config', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          ...cfgPayload,
-          date,
-          skipRun: true,
-        }),
-      });
-      const data = await res.json();
-      if (data && data.success && data.config && onAutoBetConfigUpdated) {
-        await onAutoBetConfigUpdated(data.config, toastMessage);
-      }
-    } catch (err) {
-      console.warn('Error persisting auto-bet config from BetModal:', err);
-    }
-  };
-
-  const handleSaveAutoConfigOnly = async () => {
-    if (isSavingAutoConfig) return;
-    setIsSavingAutoConfig(true);
-    try {
-      const cfgPayload = buildConfigPayload();
-      const modeText =
-        mandoFilter === 'home'
-          ? 'Favoritos em Casa'
-          : mandoFilter === 'away'
-          ? 'Favoritos Fora'
-          : 'Todos os Favoritos';
-      const msg = cfgPayload.enabled
-        ? `Automação ativa salva (${modeText})!`
-        : 'Automação diária desativada e salva.';
-      await persistAutoConfig(cfgPayload, msg);
-      onClose();
-    } finally {
-      setIsSavingAutoConfig(false);
-    }
-  };
-
-  const handleAutomateTickets = async () => {
-    if (isAutomating || plannedAutoChunks.length === 0) return;
-    setIsAutomating(true);
-    try {
-      const cfgPayload = buildConfigPayload();
-      const favoriteSidesByMatchId: Record<string, 'home' | 'away'> = {};
-      const matchChunks: Match[][] = plannedAutoChunks.map((chunk) =>
-        chunk.map((item) => {
-          const m = item.match;
-          const mId = m.id ? String(m.id) : '';
-          if (mId) {
-            if (mandoFilter === 'home') {
-              favoriteSidesByMatchId[mId] = 'home';
-            } else if (mandoFilter === 'away') {
-              favoriteSidesByMatchId[mId] = 'away';
-            } else {
-              const homeQual = item.isFav1 && item.streakFire1 >= 1;
-              const awayQual = item.isFav2 && item.streakFire2 >= 1;
-              favoriteSidesByMatchId[mId] =
-                homeQual && (!awayQual || item.streakFire1 >= item.streakFire2)
-                  ? 'home'
-                  : 'away';
-            }
-          }
-          return { ...m, date };
-        })
-      );
-
-      const generatedBets = buildAutoBetItemsFromChunks(
-        matchChunks,
-        date,
-        cfgPayload,
-        favoriteSidesByMatchId
-      );
-
-      const modeText =
-        mandoFilter === 'home'
-          ? 'Favoritos em Casa'
-          : mandoFilter === 'away'
-          ? 'Favoritos Fora'
-          : 'Favoritos (Casa e Fora)';
-      const successMsg = `${generatedBets.length} ${
-        generatedBets.length === 1 ? 'bilhete montado' : 'bilhetes montados'
-      } (${modeText}) e salvo no Balanço!`;
-
-      if (onSaveMultiple) {
-        await onSaveMultiple(generatedBets, successMsg);
-      } else {
-        for (const b of generatedBets) {
-          onSave(b);
-        }
-      }
-
-      await persistAutoConfig(cfgPayload);
-      onClose();
-    } finally {
-      setIsAutomating(false);
-    }
-  };
-
   const handleFormSubmit = (e: React.FormEvent) => {
     e.preventDefault();
-    if (!isEditing && buildMode === 'auto') {
-      handleAutomateTickets();
-      return;
-    }
 
     const finalTitle = title.trim() || legs.map((l) => `${l.team1} x ${l.team2}`).join(' + ');
     if (legs.length === 0) {
-      alert('Por favor, selecione ao menos uma partida para o bilhete!');
+      setFormError('Por favor, selecione ao menos uma partida para o bilhete.');
       return;
     }
 
+    setFormError(null);
     const betItem: BetItem = {
       id: initialBet?.id || `bet-${Date.now()}-${Math.random().toString(36).substr(2, 9)}`,
       date,
@@ -1499,13 +1188,6 @@ export const BetModal: React.FC<BetModalProps> = ({
     }
   };
 
-  const modeSummaryLabel =
-    mandoFilter === 'home'
-      ? 'em casa'
-      : mandoFilter === 'away'
-      ? 'fora de casa'
-      : 'na grade';
-
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-4 bg-black/80 backdrop-blur-xs overflow-y-auto select-none">
       <div 
@@ -1516,16 +1198,14 @@ export const BetModal: React.FC<BetModalProps> = ({
         <div className="flex items-center justify-between p-4 sm:p-5 border-b border-[#222226] shrink-0">
           <div className="flex items-center gap-3">
             <div className="w-10 h-10 rounded-xl bg-[#ccff00]/10 border border-[#ccff00]/30 flex items-center justify-center text-[#ccff00]">
-              {isEditing ? <Edit2 className="w-5 h-5" /> : buildMode === 'auto' ? <Bot className="w-5 h-5" /> : <Plus className="w-5 h-5" />}
+              {isEditing ? <Edit2 className="w-5 h-5" /> : <Plus className="w-5 h-5" />}
             </div>
             <div>
               <h2 className="text-sm sm:text-base font-black tracking-tight text-white uppercase font-sans">
                 {isEditing ? 'EDITAR APOSTA' : 'ADICIONAR APOSTA'}
               </h2>
               <p className="text-[11px] text-zinc-400">
-                {buildMode === 'auto' && !isEditing
-                  ? 'Configure a automação e monte seus bilhetes em 1 clique'
-                  : 'Sincronizado com os jogos e favoritos do dia'}
+                Sincronizado com os jogos e favoritos do dia
               </p>
             </div>
           </div>
@@ -1541,41 +1221,15 @@ export const BetModal: React.FC<BetModalProps> = ({
 
         {/* Modal Form Scrollable */}
         <form onSubmit={handleFormSubmit} className="p-4 sm:p-5 space-y-4 overflow-y-auto flex-1">
-          
-          {/* Mode Switcher inside Adicionar Aposta: Manual vs Automação */}
-          {!isEditing && (
-            <div className="grid grid-cols-2 gap-2 p-1 bg-[#17171c] border border-[#282832] rounded-xl">
+          {formError && (
+            <div className="p-3 rounded-xl bg-rose-950/50 border border-rose-500/40 text-xs font-semibold text-rose-200 flex items-center justify-between gap-2">
+              <span>{formError}</span>
               <button
                 type="button"
-                id="btn-mode-manual"
-                onClick={() => setBuildMode('manual')}
-                className={`py-2 px-3 rounded-lg text-xs font-black flex items-center justify-center gap-2 transition-all cursor-pointer ${
-                  buildMode === 'manual'
-                    ? 'bg-[#252530] text-white border border-zinc-600 shadow-xs'
-                    : 'text-zinc-400 hover:text-zinc-200 border border-transparent'
-                }`}
+                onClick={() => setFormError(null)}
+                className="text-rose-300 hover:text-white text-xs font-bold shrink-0 cursor-pointer"
               >
-                <Hand className="w-3.5 h-3.5 text-sky-400" />
-                <span>Manual</span>
-              </button>
-
-              <button
-                type="button"
-                id="btn-mode-auto"
-                onClick={() => setBuildMode('auto')}
-                className={`py-2 px-3 rounded-lg text-xs font-black flex items-center justify-center gap-2 transition-all cursor-pointer ${
-                  buildMode === 'auto'
-                    ? 'bg-emerald-950/60 text-emerald-300 border border-emerald-500/60 shadow-xs'
-                    : 'text-zinc-400 hover:text-zinc-200 border border-transparent'
-                }`}
-              >
-                <span
-                  className={`w-2 h-2 rounded-full shrink-0 ${
-                    autoEnabled ? 'bg-emerald-400 animate-pulse' : 'bg-zinc-500'
-                  }`}
-                />
-                <Bot className="w-3.5 h-3.5 text-[#ccff00]" />
-                <span>Configurar Automação</span>
+                ✕
               </button>
             </div>
           )}
@@ -1659,15 +1313,9 @@ export const BetModal: React.FC<BetModalProps> = ({
                   <span className="text-[10px] font-bold text-zinc-400 bg-[#1a1a22] px-2 py-0.5 rounded-full border border-zinc-800 shrink-0">
                     Total na grade: <strong className="text-white">{totalGradeAvailableCount}</strong>
                   </span>
-                  {buildMode === 'manual' ? (
-                    <span className="text-[10px] font-bold text-zinc-300 bg-[#202026] px-2.5 py-0.5 rounded-full border border-zinc-700 shrink-0">
-                      {selectedMatchIds.length}/5 selecionados
-                    </span>
-                  ) : (
-                    <span className="text-[10px] font-bold text-emerald-300 bg-emerald-950/50 px-2.5 py-0.5 rounded-full border border-emerald-500/40 shrink-0">
-                      {autoEligibleItems.length} {autoEligibleItems.length === 1 ? 'jogo' : 'jogos'} ({modeSummaryLabel})
-                    </span>
-                  )}
+                  <span className="text-[10px] font-bold text-zinc-300 bg-[#202026] px-2.5 py-0.5 rounded-full border border-zinc-700 shrink-0">
+                    {selectedMatchIds.length}/5 selecionados
+                  </span>
                 </div>
               </div>
 
@@ -1796,7 +1444,7 @@ export const BetModal: React.FC<BetModalProps> = ({
                   </div>
                 )}
               </div>
-            ) : buildMode === 'manual' ? (
+            ) : (
               <div className="space-y-2">
                 <div className="grid grid-cols-1 gap-2 max-h-64 overflow-y-auto pr-1">
                   {displayedMatchItems.map((item, idx) => (
@@ -1811,247 +1459,11 @@ export const BetModal: React.FC<BetModalProps> = ({
                   ))}
                 </div>
               </div>
-            ) : (
-              /* AUTOMATION MODE PANEL INSIDE ADICIONAR APOSTA */
-              <div className="space-y-3">
-                {/* Grade Detection Banner */}
-                <div className="px-3 py-2 rounded-xl bg-[#121a16] border border-emerald-500/30 flex items-center justify-between gap-2 flex-wrap">
-                  <div className="text-[11px] text-zinc-200 font-semibold">
-                    <span className="text-[#ccff00] font-black">{autoEligibleItems.length}</span>{' '}
-                    {autoEligibleItems.length === 1 ? 'jogo disponível' : 'jogos disponíveis'} {modeSummaryLabel}
-                    <span className="text-zinc-500 mx-1.5">•</span>
-                    <span className="text-emerald-300 font-bold">
-                      Dá para montar até {maxPossibleAutoTickets}{' '}
-                      {maxPossibleAutoTickets === 1 ? 'bilhete' : 'bilhetes'} de{' '}
-                      {autoGamesPerTicket} {autoGamesPerTicket === 1 ? 'jogo' : 'jogos'}
-                    </span>
-                  </div>
-                </div>
-
-                {/* Automation Config Controls */}
-                <div className="bg-[#18181f] border border-[#2b2b36] rounded-xl p-3 space-y-3">
-                  {/* Toggle Automação Diária Ativa */}
-                  <div
-                    onClick={() => setAutoEnabled((prev) => !prev)}
-                    className={`px-3 py-2 rounded-xl border transition-all cursor-pointer flex items-center justify-between gap-3 ${
-                      autoEnabled
-                        ? 'bg-emerald-950/30 border-emerald-500/50'
-                        : 'bg-[#141418] border-[#272730] hover:border-zinc-700'
-                    }`}
-                  >
-                    <div className="flex items-center gap-2">
-                      <span
-                        className={`w-2 h-2 rounded-full shrink-0 ${
-                          autoEnabled ? 'bg-emerald-400 animate-pulse' : 'bg-zinc-600'
-                        }`}
-                      />
-                      <div>
-                        <span className="block text-[11px] font-black text-white uppercase tracking-wide">
-                          {autoEnabled ? 'Automação Diária Ativa' : 'Automação Diária Desativada'}
-                        </span>
-                        <span className="block text-[10px] text-zinc-400">
-                          {autoEnabled
-                            ? 'Também monta automaticamente todos os dias com estes critérios'
-                            : 'Monta somente quando você clicar em Automatizar'}
-                        </span>
-                      </div>
-                    </div>
-
-                    <button
-                      type="button"
-                      role="switch"
-                      aria-checked={autoEnabled}
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        setAutoEnabled((prev) => !prev);
-                      }}
-                      className={`w-10 h-5 rounded-full transition-colors p-0.5 shrink-0 cursor-pointer ${
-                        autoEnabled ? 'bg-emerald-500' : 'bg-zinc-700'
-                      }`}
-                    >
-                      <div
-                        className={`w-4 h-4 rounded-full bg-white shadow transition-transform ${
-                          autoEnabled ? 'translate-x-5' : 'translate-x-0'
-                        }`}
-                      />
-                    </button>
-                  </div>
-
-                  {/* Mercado dos Bilhetes Automáticos */}
-                  <div>
-                    <label className="block text-[10px] font-bold text-zinc-400 uppercase tracking-wider mb-1">
-                      Mercado dos Bilhetes
-                    </label>
-                    <select
-                      id="select-auto-market"
-                      value={autoMarket}
-                      onChange={(e) => setAutoMarket(e.target.value as AutoBetMarketOption)}
-                      className="w-full bg-[#111114] border border-[#2c2c35] focus:border-emerald-500 rounded-lg px-2.5 py-1.5 text-xs text-white font-semibold outline-none cursor-pointer"
-                    >
-                      <option value="OVER_1_5">Mais de 1.5 gols</option>
-                      <option value="FAV_WIN">Vitória do Favorito</option>
-                      <option value="FAV_DC">Dupla Chance do Favorito</option>
-                    </select>
-                  </div>
-
-                  {/* Times por Bilhete (1, 2 ou máx 3) & Quantidade de Bilhetes */}
-                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                    <div>
-                      <label className="block text-[10px] font-bold text-zinc-400 uppercase tracking-wider mb-1.5">
-                        Times por Bilhete (Máx. 3)
-                      </label>
-                      <div className="grid grid-cols-3 gap-1.5">
-                        {[1, 2, 3].map((n) => (
-                          <button
-                            key={n}
-                            type="button"
-                            id={`btn-auto-games-${n}`}
-                            onClick={() => setAutoGamesPerTicket(n)}
-                            className={`py-1.5 px-2 rounded-lg text-[11px] font-black border transition-all cursor-pointer ${
-                              autoGamesPerTicket === n
-                                ? 'bg-[#ccff00]/15 text-[#ccff00] border-[#ccff00]/70'
-                                : 'bg-[#121216] text-zinc-400 border-[#292933] hover:text-zinc-200'
-                            }`}
-                          >
-                            {n} {n === 1 ? 'jogo' : 'jogos'}
-                          </button>
-                        ))}
-                      </div>
-                    </div>
-
-                    <div>
-                      <div className="flex items-center justify-between mb-1.5">
-                        <label className="text-[10px] font-bold text-zinc-400 uppercase tracking-wider">
-                          Qtd. de Bilhetes
-                        </label>
-                        <button
-                          type="button"
-                          onClick={() => setAutoTicketCountMode('auto')}
-                          className={`text-[9.5px] font-black px-1.5 py-0.5 rounded border cursor-pointer transition-all ${
-                            autoTicketCountMode === 'auto'
-                              ? 'bg-emerald-500/20 text-emerald-300 border-emerald-500/50'
-                              : 'bg-[#121216] text-zinc-400 border-zinc-700 hover:text-white'
-                          }`}
-                        >
-                          Máx ({maxPossibleAutoTickets})
-                        </button>
-                      </div>
-
-                      <div className="flex items-center gap-1.5">
-                        <button
-                          type="button"
-                          onClick={() => {
-                            const next = Math.max(1, effectiveAutoTicketCount - 1);
-                            setAutoTicketCountMode('custom');
-                            setAutoCustomTicketCount(next);
-                          }}
-                          disabled={effectiveAutoTicketCount <= 1}
-                          className="w-8 h-8 rounded-lg bg-[#121216] border border-[#292933] hover:border-zinc-600 text-zinc-300 flex items-center justify-center cursor-pointer disabled:opacity-40"
-                        >
-                          <Minus className="w-3.5 h-3.5" />
-                        </button>
-                        <input
-                          id="input-auto-ticket-count"
-                          type="number"
-                          min={1}
-                          max={Math.max(1, maxPossibleAutoTickets)}
-                          value={effectiveAutoTicketCount}
-                          onChange={(e) => {
-                            const v = parseInt(e.target.value, 10);
-                            if (!isNaN(v)) {
-                              setAutoTicketCountMode('custom');
-                              setAutoCustomTicketCount(
-                                Math.max(1, Math.min(Math.max(1, maxPossibleAutoTickets), v))
-                              );
-                            }
-                          }}
-                          className="flex-1 bg-[#111114] border border-[#2c2c35] focus:border-emerald-500 rounded-lg py-1.5 text-center text-xs text-white font-black outline-none"
-                        />
-                        <button
-                          type="button"
-                          onClick={() => {
-                            const next = Math.min(maxPossibleAutoTickets, effectiveAutoTicketCount + 1);
-                            setAutoTicketCountMode(
-                              next >= maxPossibleAutoTickets ? 'auto' : 'custom'
-                            );
-                            setAutoCustomTicketCount(next);
-                          }}
-                          disabled={effectiveAutoTicketCount >= maxPossibleAutoTickets}
-                          className="w-8 h-8 rounded-lg bg-[#121216] border border-[#292933] hover:border-zinc-600 text-zinc-300 flex items-center justify-center cursor-pointer disabled:opacity-40"
-                        >
-                          <Plus className="w-3.5 h-3.5" />
-                        </button>
-                      </div>
-                    </div>
-                  </div>
-                </div>
-
-                {/* Live Preview of Tickets to Generate */}
-                {plannedAutoChunks.length > 0 && (
-                  <div className="space-y-1.5">
-                    <div className="flex items-center justify-between text-[10.5px]">
-                      <span className="font-black text-zinc-300 uppercase tracking-wider">
-                        Prévia dos Bilhetes ({plannedAutoChunks.length})
-                      </span>
-                      <span className="font-bold text-emerald-400">
-                        {plannedBreakdownSummary}
-                      </span>
-                    </div>
-                    <div className="max-h-44 overflow-y-auto space-y-1.5 pr-1">
-                      {plannedAutoChunks.map((chunk, cIdx) => (
-                        <div
-                          key={`preview-ticket-${cIdx}`}
-                          className="p-2.5 rounded-xl bg-[#1a1a22] border border-[#2d2d3a] space-y-1.5"
-                        >
-                          <div className="flex items-center justify-between text-[10px]">
-                            <span className="font-black text-[#ccff00] uppercase tracking-wider">
-                              Bilhete {cIdx + 1} • {chunk.length > 1 ? 'Múltipla' : 'Simples'}
-                            </span>
-                            <span className="text-zinc-400 font-bold">
-                              {chunk.length} {chunk.length === 1 ? 'time' : 'times'}
-                            </span>
-                          </div>
-                          <div className="space-y-1">
-                            {chunk.map((item, mIdx) => {
-                              const m = item.match;
-                              return (
-                                <div
-                                  key={`${m.id}_${mIdx}`}
-                                  className="flex items-center justify-between gap-2 text-[11px] bg-[#131318] px-2 py-1 rounded-lg border border-[#24242e]"
-                                >
-                                  <div className="flex items-center gap-1.5 min-w-0 truncate">
-                                    <span className="text-[10px] text-zinc-500 font-bold shrink-0">
-                                      {m.time || '16:00'}
-                                    </span>
-                                    <span className={item.isFav1 ? 'text-[#ccff00] font-black truncate' : 'text-zinc-200 truncate'}>
-                                      {m.team1}
-                                    </span>
-                                    <span className="text-zinc-500 text-[10px] shrink-0">x</span>
-                                    <span className={item.isFav2 ? 'text-[#ccff00] font-black truncate' : 'text-zinc-200 truncate'}>
-                                      {m.team2}
-                                    </span>
-                                  </div>
-                                  <span className="text-[9.5px] font-black text-amber-400 shrink-0">
-                                    {Math.max(
-                                      mandoFilter === 'away' ? 0 : item.streakFire1,
-                                      mandoFilter === 'home' ? 0 : item.streakFire2
-                                    )}🔥
-                                  </span>
-                                </div>
-                              );
-                            })}
-                          </div>
-                        </div>
-                      ))}
-                    </div>
-                  </div>
-                )}
-              </div>
             )}
           </div>
 
-          {/* Box: SELEÇÕES DA APOSTA (Manual Mode or Editing) */}
-          {(buildMode === 'manual' || isEditing) && legs.length > 0 && (
+          {/* Box: SELEÇÕES DA APOSTA */}
+          {legs.length > 0 && (
             <div className="bg-[#151519] border border-[#272732] rounded-xl p-3 sm:p-4 space-y-3">
               <div className="flex items-center justify-between gap-2">
                 <div className="flex items-center gap-2 text-xs font-black text-amber-400 uppercase tracking-wider">
@@ -2100,7 +1512,7 @@ export const BetModal: React.FC<BetModalProps> = ({
               {/* ODD */}
               <div>
                 <label className="block text-[10px] font-bold text-zinc-400 uppercase tracking-wider mb-1">
-                  {buildMode === 'auto' && !isEditing ? 'Odd Padrão (p/ bilhete)' : 'Cotação (ODD)'}
+                  Cotação (ODD)
                 </label>
                 <input
                   id="input-bet-odd"
@@ -2117,7 +1529,7 @@ export const BetModal: React.FC<BetModalProps> = ({
               {/* Valor da Aposta */}
               <div>
                 <label className="block text-[10px] font-bold text-zinc-400 uppercase tracking-wider mb-1">
-                  {buildMode === 'auto' && !isEditing ? 'Valor p/ Bilhete (R$)' : 'Valor (R$)'}
+                  Valor (R$)
                 </label>
                 <div className="relative">
                   <span className="absolute left-3 top-1/2 -translate-y-1/2 text-xs font-black text-zinc-500">
@@ -2166,16 +1578,10 @@ export const BetModal: React.FC<BetModalProps> = ({
               </div>
               <div>
                 <span className="block text-[10px] font-bold text-zinc-400 uppercase tracking-wider">
-                  {buildMode === 'auto' && !isEditing && plannedAutoChunks.length > 1
-                    ? `RETORNO TOTAL (${plannedAutoChunks.length} BILHETES)`
-                    : 'RETORNO POTENCIAL'}
+                  RETORNO POTENCIAL
                 </span>
                 <span className="text-sm sm:text-base font-black text-[#ccff00] font-sans">
-                  {(
-                    buildMode === 'auto' && !isEditing && plannedAutoChunks.length > 1
-                      ? potentialReturn * plannedAutoChunks.length
-                      : potentialReturn
-                  ).toLocaleString('pt-BR', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}{' '}
+                  {potentialReturn.toLocaleString('pt-BR', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}{' '}
                   R$
                 </span>
               </div>
@@ -2183,32 +1589,20 @@ export const BetModal: React.FC<BetModalProps> = ({
 
             <div className="text-right">
               <span className="block text-[10px] font-bold text-zinc-400 uppercase tracking-wider">
-                {buildMode === 'auto' && !isEditing && plannedAutoChunks.length > 1
-                  ? 'INVESTIMENTO TOTAL'
-                  : 'LUCRO ESTIMADO'}
+                LUCRO ESTIMADO
               </span>
-              {buildMode === 'auto' && !isEditing && plannedAutoChunks.length > 1 ? (
-                <span className="text-sm sm:text-base font-black font-sans text-zinc-200">
-                  {(parsedAmount * plannedAutoChunks.length).toLocaleString('pt-BR', {
-                    minimumFractionDigits: 2,
-                    maximumFractionDigits: 2,
-                  })}{' '}
-                  R$
-                </span>
-              ) : (
-                <span
-                  className={`text-sm sm:text-base font-black font-sans ${
-                    status === 'Ganha'
-                      ? 'text-emerald-400'
-                      : status === 'Perdida'
-                      ? 'text-rose-400'
-                      : 'text-zinc-400'
-                  }`}
-                >
-                  {status === 'Ganha' && '+'}
-                  {calculatedProfit.toLocaleString('pt-BR', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} R$
-                </span>
-              )}
+              <span
+                className={`text-sm sm:text-base font-black font-sans ${
+                  status === 'Ganha'
+                    ? 'text-emerald-400'
+                    : status === 'Perdida'
+                    ? 'text-rose-400'
+                    : 'text-zinc-400'
+                }`}
+              >
+                {status === 'Ganha' && '+'}
+                {calculatedProfit.toLocaleString('pt-BR', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} R$
+              </span>
             </div>
           </div>
 
@@ -2231,17 +1625,6 @@ export const BetModal: React.FC<BetModalProps> = ({
                   {deleteConfirm ? 'Confirmar?' : 'Excluir'}
                 </span>
               </button>
-            ) : buildMode === 'auto' ? (
-              <button
-                type="button"
-                id="btn-save-auto-config-only"
-                onClick={handleSaveAutoConfigOnly}
-                disabled={isSavingAutoConfig}
-                className="px-3 py-2 rounded-xl text-[11px] font-bold text-emerald-300 hover:text-white bg-emerald-950/30 hover:bg-emerald-950/60 border border-emerald-500/30 transition-all cursor-pointer disabled:opacity-50"
-                title="Salvar apenas a configuração da automação diária"
-              >
-                {isSavingAutoConfig ? 'Salvando...' : 'Salvar Config'}
-              </button>
             ) : (
               <div />
             )}
@@ -2256,34 +1639,13 @@ export const BetModal: React.FC<BetModalProps> = ({
                 Cancelar
               </button>
 
-              {!isEditing && buildMode === 'auto' ? (
-                <button
-                  type="button"
-                  id="btn-automate-tickets"
-                  onClick={handleAutomateTickets}
-                  disabled={isAutomating || plannedAutoChunks.length === 0}
-                  className="px-4 sm:px-5 py-2 rounded-xl text-xs font-black text-black bg-[#ccff00] hover:bg-[#b8e600] active:scale-98 shadow-md transition-all cursor-pointer uppercase tracking-wider font-sans flex items-center gap-1.5 disabled:opacity-40 disabled:cursor-not-allowed"
-                >
-                  <Zap className="w-3.5 h-3.5" />
-                  <span>
-                    {isAutomating
-                      ? 'Montando...'
-                      : plannedAutoChunks.length > 0
-                      ? `AUTOMATIZAR (${plannedAutoChunks.length} ${
-                          plannedAutoChunks.length === 1 ? 'BILHETE' : 'BILHETES'
-                        })`
-                      : 'SEM JOGOS NA GRADE'}
-                  </span>
-                </button>
-              ) : (
-                <button
-                  type="submit"
-                  id="btn-submit-bet"
-                  className="px-4 sm:px-5 py-2 rounded-xl text-xs font-black text-black bg-[#ccff00] hover:bg-[#b8e600] active:scale-98 shadow-md transition-all cursor-pointer uppercase tracking-wider font-sans"
-                >
-                  {isEditing ? 'SALVAR' : 'ADICIONAR'}
-                </button>
-              )}
+              <button
+                type="submit"
+                id="btn-submit-bet"
+                className="px-4 sm:px-5 py-2 rounded-xl text-xs font-black text-black bg-[#ccff00] hover:bg-[#b8e600] active:scale-98 shadow-md transition-all cursor-pointer uppercase tracking-wider font-sans"
+              >
+                {isEditing ? 'SALVAR' : 'ADICIONAR'}
+              </button>
             </div>
           </div>
 

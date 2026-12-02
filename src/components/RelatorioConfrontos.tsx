@@ -1,16 +1,12 @@
 import React, { useState, useMemo } from 'react';
 import {
-  FileText,
   AlertTriangle,
   CheckCircle2,
   XCircle,
   Clock,
-  TrendingDown,
-  TrendingUp,
   ShieldAlert,
   ShieldCheck,
   Target,
-  ArrowRight,
   Info,
   Calendar,
   Sparkles,
@@ -19,25 +15,18 @@ import {
   Copy,
   Check,
   Search,
-  Filter,
-  Flame,
   Award,
-  Layers,
   BarChart3,
   ListFilter,
   CheckCircle,
-  HelpCircle,
   Zap,
   Globe,
-  SlidersHorizontal,
   Compass,
-  BookOpen,
   Home,
   Plane,
   ArrowLeftRight,
   Swords,
   Star,
-  Trophy,
 } from 'lucide-react';
 import { BetItem } from '../types';
 import {
@@ -47,11 +36,6 @@ import {
 } from '../data/favoriteClubs';
 import {
   MASTER_RAIO_X_SUMMARY,
-  MASTER_RAIO_X_TICKETS,
-  MASTER_RAIO_X_LEAGUES,
-  MASTER_RAIO_X_CLUBS,
-  MASTER_TOP_ASSERTIVE_CLUBS,
-  MASTER_HIGH_RISK_CLUBS,
   EXTERNAL_RESEARCH_LEAGUES,
   EXTERNAL_PROSPECTIVE_CLUBS,
   MasterTicket,
@@ -59,7 +43,7 @@ import {
   MasterLeagueItem,
   MasterClubItem,
 } from '../data/raioXMasterData';
-import { RAIO_X_DETAILED_REDS, RAIO_X_ERROR_PATTERNS, RAIO_X_GREEN_PATTERNS, RAIO_X_STRATEGIC_PLAN } from '../data/raioXDetailedAnalysis';
+import { DetailedRedTicket, RAIO_X_STRATEGIC_PLAN } from '../data/raioXDetailedAnalysis';
 
 interface RelatorioConfrontosProps {
   bets?: BetItem[];
@@ -165,108 +149,74 @@ export const RelatorioConfrontos: React.FC<RelatorioConfrontosProps> = React.mem
     return USER_FAVORITE_CLUBS_DATA;
   }, [supabaseFavorites]);
 
-  // Base unificada de Bilhetes: 177 bilhetes auditados + atualizações/novos bilhetes do Balanço ao vivo
+  // Base unificada de Bilhetes computada exclusivamente das apostas manuais registradas no Balanço
   const unifiedTickets = useMemo<MasterTicket[]>(() => {
-    const ticketMap = new Map<string, MasterTicket>();
-    const keyMap = new Map<string, string>();
+    if (!bets || bets.length === 0) return [];
 
-    MASTER_RAIO_X_TICKETS.forEach((mt) => {
-      ticketMap.set(mt.id, mt);
-      const compKey = `${mt.date}_${mt.title.toLowerCase().trim()}`;
-      keyMap.set(compKey, mt.id);
+    const validBets = bets.filter((b) => b && b.id && b.status !== 'Cancelada' && b.status !== 'Reembolsada');
+    const converted: MasterTicket[] = validBets.map((b, idx) => {
+      const mappedStatus: 'Ganha' | 'Perdida' | 'Pendente' =
+        b.status === 'Ganha' ? 'Ganha' : b.status === 'Perdida' ? 'Perdida' : 'Pendente';
+
+      const convertedLegs: MasterLeg[] =
+        b.legs && b.legs.length > 0
+          ? b.legs.map((leg) => {
+              const parsed = parseTeamsFromMatchTitle(leg.matchTitle);
+              const team1 = leg.team1 || parsed.team1 || '';
+              const team2 = leg.team2 || parsed.team2 || '';
+
+              const ft = leg.score?.ft || leg.settledScore;
+              const scoreStr = Array.isArray(ft) && ft.length === 2 ? `${ft[0]}-${ft[1]}` : '-';
+              const parsedScore = parseScoreString(scoreStr);
+              const totalGoals = parsedScore ? parsedScore.h + parsedScore.a : 0;
+
+              const legStatus: 'green' | 'red' | 'pending' =
+                leg.status === 'green' ? 'green' : leg.status === 'red' ? 'red' : 'pending';
+
+              return {
+                matchTitle: leg.matchTitle || `${team1} x ${team2}`,
+                team1,
+                team2,
+                league: leg.leagueName || leg.league || leg.competition || 'Competição',
+                country:
+                  activeFavorites.find((f) => normalizeTeamName(f.name) === normalizeTeamName(team1))?.country ||
+                  activeFavorites.find((f) => normalizeTeamName(f.name) === normalizeTeamName(team2))?.country ||
+                  'Internacional',
+                score: scoreStr,
+                totalGoals,
+                status: legStatus,
+                market: leg.market || 'OVER_1_5',
+                marketLabel: leg.marketLabel || 'Mais de 1.5 gols',
+              };
+            })
+          : [];
+
+      const greenCount = convertedLegs.filter((l) => l.status === 'green').length;
+      const redCount = convertedLegs.filter((l) => l.status === 'red').length;
+      const pendingCount = convertedLegs.filter((l) => l.status === 'pending').length;
+
+      return {
+        ticketNumber: validBets.length - idx,
+        id: b.id,
+        date: b.date || '',
+        title: b.title || '',
+        odd: Number(b.odd) || 0,
+        amount: Number(b.amount) || 0,
+        profit: Number(b.profit) || 0,
+        status: mappedStatus,
+        format: b.format || 'Simples',
+        totalLegsCount: convertedLegs.length,
+        greenLegsCount: greenCount,
+        redLegsCount: redCount,
+        pendingLegsCount: pendingCount,
+        legs: convertedLegs,
+      };
     });
 
-    if (bets && bets.length > 0) {
-      let nextNumber = MASTER_RAIO_X_TICKETS.length + 1;
-      bets.forEach((b) => {
-        if (!b || !b.id || b.status === 'Cancelada' || b.status === 'Reembolsada') return;
-        const compKey = `${b.date || ''}_${(b.title || '').toLowerCase().trim()}`;
-        const existingId = ticketMap.has(b.id) ? b.id : keyMap.get(compKey);
-        const existingTicket = existingId ? ticketMap.get(existingId) : undefined;
-
-        const mappedStatus: 'Ganha' | 'Perdida' | 'Pendente' =
-          b.status === 'Ganha' ? 'Ganha' : b.status === 'Perdida' ? 'Perdida' : 'Pendente';
-
-        const convertedLegs: MasterLeg[] =
-          b.legs && b.legs.length > 0
-            ? b.legs.map((leg, idx) => {
-                const existingLeg = existingTicket?.legs?.[idx];
-                const parsed = parseTeamsFromMatchTitle(leg.matchTitle);
-                const team1 = leg.team1 || parsed.team1 || existingLeg?.team1 || '';
-                const team2 = leg.team2 || parsed.team2 || existingLeg?.team2 || '';
-
-                const ft = leg.score?.ft || leg.settledScore;
-                const scoreStr =
-                  Array.isArray(ft) && ft.length === 2
-                    ? `${ft[0]}-${ft[1]}`
-                    : existingLeg?.score || '-';
-                const parsedScore = parseScoreString(scoreStr);
-                const totalGoals = parsedScore ? parsedScore.h + parsedScore.a : existingLeg?.totalGoals || 0;
-
-                const legStatus: 'green' | 'red' | 'pending' =
-                  leg.status === 'green'
-                    ? 'green'
-                    : leg.status === 'red'
-                    ? 'red'
-                    : existingLeg?.status || 'pending';
-
-                return {
-                  matchTitle: leg.matchTitle || `${team1} x ${team2}`,
-                  team1,
-                  team2,
-                  league: leg.leagueName || leg.league || leg.competition || existingLeg?.league || 'Competição',
-                  country: existingLeg?.country || 'Internacional',
-                  score: scoreStr,
-                  totalGoals,
-                  status: legStatus,
-                  market: leg.market || existingLeg?.market || 'OVER_1_5',
-                  marketLabel: leg.marketLabel || existingLeg?.marketLabel || 'Mais de 1.5 gols',
-                };
-              })
-            : existingTicket?.legs || [];
-
-        const greenCount = convertedLegs.filter((l) => l.status === 'green').length;
-        const redCount = convertedLegs.filter((l) => l.status === 'red').length;
-        const pendingCount = convertedLegs.filter((l) => l.status === 'pending').length;
-
-        if (existingTicket) {
-          ticketMap.set(existingTicket.id, {
-            ...existingTicket,
-            status: mappedStatus,
-            odd: b.odd || existingTicket.odd,
-            amount: b.amount ?? existingTicket.amount,
-            profit: b.profit ?? existingTicket.profit,
-            legs: convertedLegs,
-            totalLegsCount: convertedLegs.length,
-            greenLegsCount: greenCount,
-            redLegsCount: redCount,
-            pendingLegsCount: pendingCount,
-          });
-        } else if (convertedLegs.length > 0) {
-          ticketMap.set(b.id, {
-            ticketNumber: nextNumber++,
-            id: b.id,
-            date: b.date,
-            title: b.title,
-            odd: b.odd,
-            amount: b.amount,
-            profit: b.profit,
-            status: mappedStatus,
-            format: b.format,
-            totalLegsCount: convertedLegs.length,
-            greenLegsCount: greenCount,
-            redLegsCount: redCount,
-            pendingLegsCount: pendingCount,
-            legs: convertedLegs,
-          });
-        }
-      });
-    }
-
-    return Array.from(ticketMap.values()).sort((a, b) => {
+    return converted.sort((a, b) => {
       const dateCmp = (b.date || '').localeCompare(a.date || '');
       if (dateCmp !== 0) return dateCmp;
-      return a.ticketNumber - b.ticketNumber;
+      return b.ticketNumber - a.ticketNumber;
     });
   }, [bets]);
 
@@ -507,25 +457,229 @@ export const RelatorioConfrontos: React.FC<RelatorioConfrontosProps> = React.mem
     favSearch,
   ]);
 
-  // Resumo Geral (dinâmico com fallback na auditoria de 176+ bilhetes)
+  // Resumo Geral 100% dinâmico a partir das apostas reais (zerado quando não há apostas)
   const summary = useMemo(() => {
-    if (bets && bets.length > 0) {
-      const reds = bets.filter((b) => b.status === 'Perdida').length;
-      const greens = bets.filter((b) => b.status === 'Ganha').length;
-      const pendings = bets.filter((b) => b.status === 'Pendente').length;
-      const total = bets.length;
-      const winRate = greens + reds > 0 ? Number(((greens / (greens + reds)) * 100).toFixed(1)) : 0;
-      return {
-        ...MASTER_RAIO_X_SUMMARY,
-        totalTickets: total,
-        totalGreens: greens || MASTER_RAIO_X_SUMMARY.totalGreens,
-        totalReds: reds || MASTER_RAIO_X_SUMMARY.totalReds,
-        totalPendings: pendings,
-        ticketWinRate: winRate || MASTER_RAIO_X_SUMMARY.ticketWinRate,
-      };
+    if (!unifiedTickets || unifiedTickets.length === 0) {
+      return MASTER_RAIO_X_SUMMARY;
     }
-    return MASTER_RAIO_X_SUMMARY;
-  }, [bets]);
+
+    const greens = unifiedTickets.filter((t) => t.status === 'Ganha').length;
+    const reds = unifiedTickets.filter((t) => t.status === 'Perdida').length;
+    const pendings = unifiedTickets.filter((t) => t.status === 'Pendente').length;
+    const settledTickets = greens + reds;
+    const ticketWinRate = settledTickets > 0 ? Number(((greens / settledTickets) * 100).toFixed(1)) : 0;
+
+    const allLegs = unifiedTickets.flatMap((t) => t.legs || []);
+    const greenLegs = allLegs.filter((l) => l.status === 'green');
+    const redLegs = allLegs.filter((l) => l.status === 'red');
+    const settledLegs = greenLegs.length + redLegs.length;
+    const legWinRate = settledLegs > 0 ? Number(((greenLegs.length / settledLegs) * 100).toFixed(1)) : 0;
+
+    const greenLegsGoals = greenLegs.filter((l) => parseScoreString(l.score) !== null);
+    const avgGoalsInGreens =
+      greenLegsGoals.length > 0
+        ? Number((greenLegsGoals.reduce((acc, l) => acc + l.totalGoals, 0) / greenLegsGoals.length).toFixed(2))
+        : 0;
+
+    const failedLegsGoals = redLegs.filter((l) => parseScoreString(l.score) !== null);
+    const avgGoalsInFailedLegs =
+      failedLegsGoals.length > 0
+        ? Number((failedLegsGoals.reduce((acc, l) => acc + l.totalGoals, 0) / failedLegsGoals.length).toFixed(2))
+        : 0;
+
+    const redTickets = unifiedTickets.filter((t) => t.status === 'Perdida');
+    const singleLegFails = redTickets.filter((t) => t.redLegsCount === 1).length;
+    const singleLegFailRate = redTickets.length > 0 ? Math.round((singleLegFails / redTickets.length) * 100) : 0;
+
+    return {
+      totalTickets: unifiedTickets.length,
+      totalGreens: greens,
+      totalReds: reds,
+      totalPendings: pendings,
+      ticketWinRate,
+      totalLegs: allLegs.length,
+      totalLegsGreen: greenLegs.length,
+      totalLegsRed: redLegs.length,
+      legWinRate,
+      avgGoalsInGreens,
+      avgGoalsInFailedLegs,
+      singleLegFailRate,
+    };
+  }, [unifiedTickets]);
+
+  // Desempenho dinâmico mês a mês
+  const monthlyBreakdown = useMemo(() => {
+    const map = new Map<string, { month: string; total: number; greens: number; reds: number; pendings: number }>();
+    unifiedTickets.forEach((t) => {
+      const m = t.date && t.date.length >= 7 ? t.date.slice(0, 7) : 'Sem data';
+      if (!map.has(m)) {
+        map.set(m, { month: m, total: 0, greens: 0, reds: 0, pendings: 0 });
+      }
+      const entry = map.get(m)!;
+      entry.total++;
+      if (t.status === 'Ganha') entry.greens++;
+      else if (t.status === 'Perdida') entry.reds++;
+      else entry.pendings++;
+    });
+    return Array.from(map.values()).sort((a, b) => b.month.localeCompare(a.month));
+  }, [unifiedTickets]);
+
+  // Ranking dinâmico de Ligas a partir das apostas reais
+  const computedLeagues = useMemo<MasterLeagueItem[]>(() => {
+    const map = new Map<
+      string,
+      { name: string; country: string; totalMatches: number; greens: number; reds: number; pendings: number; totalGoals: number; scoredCount: number }
+    >();
+    unifiedTickets.forEach((t) => {
+      t.legs.forEach((l) => {
+        const key = (l.league || 'Competição').trim();
+        if (!map.has(key)) {
+          map.set(key, { name: key, country: l.country || 'Internacional', totalMatches: 0, greens: 0, reds: 0, pendings: 0, totalGoals: 0, scoredCount: 0 });
+        }
+        const entry = map.get(key)!;
+        entry.totalMatches++;
+        if (l.status === 'green') entry.greens++;
+        else if (l.status === 'red') entry.reds++;
+        else entry.pendings++;
+        if (parseScoreString(l.score) !== null && l.status !== 'pending') {
+          entry.totalGoals += l.totalGoals;
+          entry.scoredCount++;
+        }
+      });
+    });
+
+    return Array.from(map.values())
+      .map((entry) => {
+        const settled = entry.greens + entry.reds;
+        const winRate = settled > 0 ? Number(((entry.greens / settled) * 100).toFixed(1)) : 0;
+        const avgGoals = entry.scoredCount > 0 ? Number((entry.totalGoals / entry.scoredCount).toFixed(2)) : 0;
+        const classification: 'RECOMENDADA' | 'NEUTRA' | 'EVITAR' =
+          winRate >= 75 && settled >= 2 ? 'RECOMENDADA' : winRate <= 60 && entry.reds >= 2 ? 'EVITAR' : 'NEUTRA';
+        const tierLabel = classification === 'RECOMENDADA' ? 'Alta Confiança' : classification === 'EVITAR' ? 'Alto Risco' : 'Em Observação';
+        return {
+          name: entry.name,
+          country: entry.country,
+          totalMatches: entry.totalMatches,
+          greens: entry.greens,
+          reds: entry.reds,
+          pendings: entry.pendings,
+          totalGoals: entry.totalGoals,
+          winRate,
+          avgGoals,
+          classification,
+          tierLabel,
+          recommendationNote: `${entry.greens} Greens e ${entry.reds} Reds em ${entry.totalMatches} jogos.`,
+        };
+      })
+      .sort((a, b) => b.totalMatches - a.totalMatches || b.winRate - a.winRate);
+  }, [unifiedTickets]);
+
+  // Ranking dinâmico de Clubes a partir das apostas reais
+  const computedClubs = useMemo<MasterClubItem[]>(() => {
+    const map = new Map<
+      string,
+      { name: string; country: string; league: string; totalMatches: number; greens: number; reds: number; pendings: number; totalGoals: number; scoredCount: number; scores: string[] }
+    >();
+    const addClubLeg = (clubName: string, l: MasterLeg) => {
+      if (!clubName) return;
+      const key = normalizeTeamName(clubName) || clubName.toLowerCase();
+      if (!map.has(key)) {
+        map.set(key, { name: clubName, country: l.country || 'Internacional', league: l.league || 'Competição', totalMatches: 0, greens: 0, reds: 0, pendings: 0, totalGoals: 0, scoredCount: 0, scores: [] });
+      }
+      const entry = map.get(key)!;
+      entry.totalMatches++;
+      if (l.status === 'green') entry.greens++;
+      else if (l.status === 'red') entry.reds++;
+      else entry.pendings++;
+      if (parseScoreString(l.score) !== null && l.status !== 'pending') {
+        entry.totalGoals += l.totalGoals;
+        entry.scoredCount++;
+        entry.scores.push(l.score);
+      }
+    };
+
+    unifiedTickets.forEach((t) => {
+      t.legs.forEach((l) => {
+        addClubLeg(l.team1, l);
+        addClubLeg(l.team2, l);
+      });
+    });
+
+    return Array.from(map.values())
+      .map((entry) => {
+        const settled = entry.greens + entry.reds;
+        const winRate = settled > 0 ? Number(((entry.greens / settled) * 100).toFixed(1)) : 0;
+        const avgGoals = entry.scoredCount > 0 ? Number((entry.totalGoals / entry.scoredCount).toFixed(2)) : 0;
+        const category: 'MAIOR_ASSERTIVIDADE' | 'RISCO_RED' | 'EM_OBSERVACAO' =
+          winRate >= 80 && settled >= 2 ? 'MAIOR_ASSERTIVIDADE' : winRate <= 60 && entry.reds >= 2 ? 'RISCO_RED' : 'EM_OBSERVACAO';
+        const recommendation: 'PRIORIZAR' | 'EVITAR' | 'MONITORAR' =
+          category === 'MAIOR_ASSERTIVIDADE' ? 'PRIORIZAR' : category === 'RISCO_RED' ? 'EVITAR' : 'MONITORAR';
+        return {
+          name: entry.name,
+          country: entry.country,
+          league: entry.league,
+          totalMatches: entry.totalMatches,
+          greens: entry.greens,
+          reds: entry.reds,
+          pendings: entry.pendings,
+          winRate,
+          avgGoals,
+          category,
+          recommendation,
+          diagnosticNote: `${entry.greens}G / ${entry.reds}R (${winRate}% de acerto)`,
+          scores: entry.scores,
+        };
+      })
+      .sort((a, b) => b.totalMatches - a.totalMatches || b.winRate - a.winRate);
+  }, [unifiedTickets]);
+
+  const topAssertiveClubs = useMemo(
+    () => computedClubs.filter((c) => c.category === 'MAIOR_ASSERTIVIDADE'),
+    [computedClubs]
+  );
+
+  const highRiskClubs = useMemo(
+    () => computedClubs.filter((c) => c.category === 'RISCO_RED'),
+    [computedClubs]
+  );
+
+  // REDs detalhados construídos dinamicamente dos bilhetes perdidos
+  const computedDetailedReds = useMemo<DetailedRedTicket[]>(() => {
+    return unifiedTickets
+      .filter((t) => t.status === 'Perdida')
+      .map((t) => {
+        const failed = t.legs.filter((l) => l.status === 'red');
+        const passed = t.legs.filter((l) => l.status === 'green');
+        return {
+          ticketNumber: t.ticketNumber,
+          id: t.id,
+          date: t.date,
+          title: t.title,
+          odd: t.odd,
+          amount: t.amount,
+          profit: t.profit,
+          failedLegsCount: failed.length,
+          passedLegsCount: passed.length,
+          totalLegsCount: t.totalLegsCount,
+          reasons: failed.map((l) => ({
+            matchTitle: l.matchTitle,
+            league: l.league,
+            score: l.score,
+            totalGoals: l.totalGoals,
+            category: l.totalGoals === 0 ? 'DEFENSIVE_LOW_BLOCK' : 'LOW_VOLUME_OFFENSIVE',
+            categoryLabel: l.totalGoals === 0 ? 'Placar 0-0' : 'Abaixo de 1.5 gols',
+            context: `Partida finalizada em ${l.score} (${l.totalGoals} gol${l.totalGoals === 1 ? '' : 's'}).`,
+            preRisk: 'Registrado dinamicamente no Balanço Financeiro.',
+          })),
+          passedLegs: passed.map((l) => ({
+            matchTitle: l.matchTitle,
+            league: l.league,
+            score: l.score,
+            status: 'green' as const,
+          })),
+        };
+      });
+  }, [unifiedTickets]);
 
   // Lista dos Bilhetes filtrados no Explorador (com filtro de Mando do Time Favorito)
   const filteredTickets = useMemo(() => {
@@ -560,8 +714,8 @@ export const RelatorioConfrontos: React.FC<RelatorioConfrontosProps> = React.mem
 
   // REDs detalhados filtrados por mando do favorito
   const filteredDetailedReds = useMemo(() => {
-    if (redMandoFilter === 'all') return RAIO_X_DETAILED_REDS;
-    return RAIO_X_DETAILED_REDS.filter((r) =>
+    if (redMandoFilter === 'all') return computedDetailedReds;
+    return computedDetailedReds.filter((r) =>
       r.reasons.some((fail) => {
         const { team1, team2 } = parseTeamsFromMatchTitle(fail.matchTitle);
         if (redMandoFilter === 'home') return isTeamNameInFavorites(team1, activeFavorites);
@@ -569,11 +723,11 @@ export const RelatorioConfrontos: React.FC<RelatorioConfrontosProps> = React.mem
         return true;
       })
     );
-  }, [redMandoFilter, activeFavorites]);
+  }, [computedDetailedReds, redMandoFilter, activeFavorites]);
 
   // Ligas filtradas
   const filteredLeagues = useMemo(() => {
-    return MASTER_RAIO_X_LEAGUES.filter((l) => {
+    return computedLeagues.filter((l) => {
       if (leagueFilter !== 'all' && l.classification !== leagueFilter) return false;
       if (leagueSearch.trim()) {
         const q = leagueSearch.toLowerCase();
@@ -581,11 +735,11 @@ export const RelatorioConfrontos: React.FC<RelatorioConfrontosProps> = React.mem
       }
       return true;
     });
-  }, [leagueFilter, leagueSearch]);
+  }, [computedLeagues, leagueFilter, leagueSearch]);
 
   // Clubes filtrados
   const filteredClubs = useMemo(() => {
-    return MASTER_RAIO_X_CLUBS.filter((c) => {
+    return computedClubs.filter((c) => {
       if (clubFilter !== 'all' && c.category !== clubFilter) return false;
       if (clubSearch.trim()) {
         const q = clubSearch.toLowerCase();
@@ -597,7 +751,7 @@ export const RelatorioConfrontos: React.FC<RelatorioConfrontosProps> = React.mem
       }
       return true;
     });
-  }, [clubFilter, clubSearch]);
+  }, [computedClubs, clubFilter, clubSearch]);
 
   const handleCopySummary = () => {
     const text = `📊 RAIO-X EXECUTIVO DE REDS E GREENS (BALANÇO FINANCEIRO REAL)
@@ -609,15 +763,7 @@ Total de Apostas: ${summary.totalTickets}
 Assertividade dos Bilhetes: ${summary.ticketWinRate}%
 Assertividade Individual por Partida: ${summary.legWinRate}%
 Média de Gols nos GREENS: ${summary.avgGoalsInGreens} gols/jogo
-A "Síndrome do 2 de 3": 75% dos REDs falharam por apenas 1 partida isolada!
-
-Diagnóstico de Ligas:
-- Priorizar: MLS, Bundesliga, Eredivisie, Liga MX, Ekstraklasa, Superliga Dinamarquesa.
-- Evitar: NPFL Nigéria, Chipre, Azerbaijão, Iraque, 4ª divisão espanhola.
-
-Diagnóstico de Clubes:
-- Priorizar: Lens, Monterrey, Tigres, Cincinnati, Man City, Dinamo Zagreb, Sturm Graz, Bayern, Bodø/Glimt.
-- Evitar: Olympiacos, Pafos FC, Pakhtakor, Enugu Rangers, Bendel Insurance, Ghaz Al-Shamal.`;
+Falhas por 1 partida isolada nos REDs: ${summary.singleLegFailRate}%`;
 
     navigator.clipboard.writeText(text);
     setCopied(true);
@@ -1286,20 +1432,20 @@ Diagnóstico de Clubes:
 
   return (
     <div className="w-full bg-slate-950 text-slate-100 rounded-2xl border border-slate-800 shadow-2xl overflow-hidden font-sans">
-      {/* 1. TOPO: Identificação Clara & KPIs dos 176 Jogos */}
+      {/* 1. TOPO: Identificação Clara & KPIs Dinâmicos */}
       <div className="bg-gradient-to-r from-slate-900 via-indigo-950 to-slate-900 px-4 sm:px-6 py-6 border-b border-slate-800">
         <div className="flex flex-col md:flex-row md:items-center justify-between gap-4">
           <div>
             <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-emerald-500/10 border border-emerald-500/30 text-emerald-400 text-xs font-semibold uppercase tracking-wider mb-2">
               <Sparkles className="w-3.5 h-3.5" />
-              Auditoria dos 3 Meses de Operação
+              Auditoria em Tempo Real
             </div>
             <h1 className="text-2xl sm:text-3xl font-extrabold text-white tracking-tight flex items-center gap-2">
               Raio-X de Reds & Greens
             </h1>
             <p className="text-slate-400 text-xs sm:text-sm mt-1 max-w-3xl">
-              Diagnóstico preciso de todos os <strong>{summary.totalTickets} jogos/bilhetes</strong> registrados no Balanço Financeiro (Setembro, Outubro e Novembro).
-              Identificação nominal de <strong>125 ligas com seus respectivos países</strong> (sem categorias genéricas) e avaliação completa de <strong>599 clubes</strong> no mercado de <strong>Over 1.5 gols</strong>.
+              Diagnóstico preciso de todos os <strong>{summary.totalTickets} jogos/bilhetes</strong> registrados manualmente no Balanço Financeiro.
+              Identificação nominal de <strong>{computedLeagues.length} ligas</strong> e avaliação completa de <strong>{computedClubs.length} clubes</strong> no mercado selecionado.
             </p>
           </div>
 
@@ -1330,7 +1476,7 @@ Diagnóstico de Clubes:
             <span className="text-xl sm:text-2xl font-bold text-white mt-1 block">
               {summary.totalTickets}
             </span>
-            <span className="text-[10px] text-slate-500">176 analisadas</span>
+            <span className="text-[10px] text-slate-500">{summary.totalTickets} registradas</span>
           </div>
 
           <div className="bg-emerald-950/20 border border-emerald-800/40 rounded-xl p-3">
@@ -1371,7 +1517,7 @@ Diagnóstico de Clubes:
             <span className="text-xl sm:text-2xl font-bold text-indigo-400 mt-1 block">
               {summary.ticketWinRate}%
             </span>
-            <span className="text-[10px] text-indigo-400/80">Exige 3 de 3 jogos</span>
+            <span className="text-[10px] text-indigo-400/80">Bilhetes liquidados</span>
           </div>
 
           <div className="bg-cyan-950/30 border border-cyan-800/40 rounded-xl p-3">
@@ -1379,7 +1525,7 @@ Diagnóstico de Clubes:
             <span className="text-xl sm:text-2xl font-bold text-cyan-400 mt-1 block">
               {summary.legWinRate}%
             </span>
-            <span className="text-[10px] text-cyan-400/80">513 partidas avaliadas</span>
+            <span className="text-[10px] text-cyan-400/80">{summary.totalLegs} partidas avaliadas</span>
           </div>
         </div>
       </div>
@@ -1391,10 +1537,10 @@ Diagnóstico de Clubes:
           { id: 'analise-greens', label: '2. Análise dos GREENS', icon: ShieldCheck, badge: `${summary.totalGreens}` },
           { id: 'analise-reds', label: '3. Análise dos REDS', icon: ShieldAlert, badge: `${summary.totalReds}` },
           { id: 'casa-vs-fora', label: '4. Casa vs Fora (Favorito)', icon: ArrowLeftRight, badge: `${homeAwayAnalysis.totalOccurrences}` },
-          { id: 'ranking-ligas', label: '5. Ranking de Ligas', icon: Globe, badge: '125' },
-          { id: 'ranking-clubes', label: '6. Ranking de Clubes', icon: Award, badge: '599' },
-          { id: 'clubes-recomendados', label: '7. Clubes Recomendados', icon: CheckCircle, badge: '139' },
-          { id: 'clubes-evitar', label: '8. Clubes para Evitar', icon: AlertTriangle, badge: '25' },
+          { id: 'ranking-ligas', label: '5. Ranking de Ligas', icon: Globe, badge: `${computedLeagues.length}` },
+          { id: 'ranking-clubes', label: '6. Ranking de Clubes', icon: Award, badge: `${computedClubs.length}` },
+          { id: 'clubes-recomendados', label: '7. Clubes Recomendados', icon: CheckCircle, badge: `${topAssertiveClubs.length}` },
+          { id: 'clubes-evitar', label: '8. Clubes para Evitar', icon: AlertTriangle, badge: `${highRiskClubs.length}` },
           { id: 'recomendacoes-estrategicas', label: '9. Recomendações & Pesquisa', icon: Target },
         ].map((tab) => {
           const Icon = tab.icon;
@@ -1425,7 +1571,7 @@ Diagnóstico de Clubes:
         })}
       </div>
 
-      {/* 3. CONTEÚDO DAS 8 SEÇÕES */}
+      {/* 3. CONTEÚDO DAS 9 SEÇÕES */}
       <div className="p-4 sm:p-6 lg:p-8 space-y-6">
         {/* ======================================================== */}
         {/* 1. VISÃO GERAL */}
@@ -1439,90 +1585,70 @@ Diagnóstico de Clubes:
                   <Zap className="w-5 h-5" />
                 </span>
                 <h2 className="text-lg sm:text-xl font-bold text-white">
-                  Diagnóstico Central: 80,1% de Acerto Individual vs 53,1% no Bilhete Triplo
+                  Diagnóstico Central: {summary.legWinRate}% por Partida vs {summary.ticketWinRate}% nos Bilhetes
                 </h2>
               </div>
-              <p className="text-slate-300 text-xs sm:text-sm leading-relaxed max-w-4xl">
-                A auditoria de todos os <strong>{summary.totalTickets} jogos</strong> registrados durante os três meses demonstra que a capacidade de prever partidas com Over 1.5 gols é de{' '}
-                <strong className="text-cyan-400 font-bold">80,1% por partida</strong> (383 acertos em 513 seleções).
-                No entanto, a exigência de acertar <strong>3 de 3 jogos</strong> em cada bilhete fez com que{' '}
-                <strong className="text-rose-400 font-bold">75,0% dos REDs (57 de 76)</strong> fossem causados pela falha de apenas 1 jogo isolado, enquanto os outros 2 bateram com folga.
-              </p>
+              {summary.totalTickets === 0 ? (
+                <p className="text-slate-400 text-xs sm:text-sm leading-relaxed max-w-4xl">
+                  Nenhuma aposta registrada no Balanço Financeiro no momento. Adicione apostas manuais para acompanhar automaticamente a assertividade por partida, por bilhete, por liga e por clube favorito.
+                </p>
+              ) : (
+                <p className="text-slate-300 text-xs sm:text-sm leading-relaxed max-w-4xl">
+                  A auditoria de todos os <strong>{summary.totalTickets} bilhetes</strong> registrados demonstra taxa de acerto individual de{' '}
+                  <strong className="text-cyan-400 font-bold">{summary.legWinRate}% por partida</strong> ({summary.totalLegsGreen} acertos em {summary.totalLegs} seleções) e{' '}
+                  <strong className="text-indigo-400 font-bold">{summary.ticketWinRate}% nos bilhetes liquidados</strong>.
+                </p>
+              )}
             </div>
 
             {/* Comparativo Mês a Mês */}
             <div>
               <h3 className="text-base sm:text-lg font-bold text-white mb-3 flex items-center gap-2">
                 <Calendar className="w-4 h-4 text-indigo-400" />
-                Desempenho por Mês (Setembro, Outubro e Novembro)
+                Desempenho por Mês
               </h3>
-              <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
-                <div className="bg-slate-900 border border-slate-800 rounded-xl p-4 space-y-2.5">
-                  <div className="flex justify-between items-center border-b border-slate-800 pb-2">
-                    <span className="font-bold text-white text-sm">Setembro / 2026</span>
-                    <span className="text-xs px-2 py-0.5 rounded-full bg-slate-800 text-slate-300">39 Bilhetes</span>
-                  </div>
-                  <div className="text-xs space-y-1.5 text-slate-300">
-                    <div className="flex justify-between">
-                      <span className="text-emerald-400 font-medium">Greens:</span>
-                      <span className="font-bold text-white">23 (59.0%)</span>
-                    </div>
-                    <div className="flex justify-between">
-                      <span className="text-rose-400 font-medium">Reds:</span>
-                      <span className="font-bold text-white">16 (41.0%)</span>
-                    </div>
-                  </div>
-                  <div className="w-full bg-slate-800 h-2 rounded-full overflow-hidden">
-                    <div className="bg-emerald-500 h-full" style={{ width: '59%' }} />
-                  </div>
+              {monthlyBreakdown.length === 0 ? (
+                <div className="bg-slate-900 border border-slate-800 rounded-xl p-6 text-center text-xs text-slate-400">
+                  Sem registros mensais até o momento.
                 </div>
-
-                <div className="bg-slate-900 border border-slate-800 rounded-xl p-4 space-y-2.5">
-                  <div className="flex justify-between items-center border-b border-slate-800 pb-2">
-                    <span className="font-bold text-white text-sm">Outubro / 2026</span>
-                    <span className="text-xs px-2 py-0.5 rounded-full bg-slate-800 text-slate-300">114 Bilhetes</span>
-                  </div>
-                  <div className="text-xs space-y-1.5 text-slate-300">
-                    <div className="flex justify-between">
-                      <span className="text-emerald-400 font-medium">Greens:</span>
-                      <span className="font-bold text-white">58 (50.9%)</span>
-                    </div>
-                    <div className="flex justify-between">
-                      <span className="text-rose-400 font-medium">Reds:</span>
-                      <span className="font-bold text-white">55 (48.2%)</span>
-                    </div>
-                  </div>
-                  <div className="w-full bg-slate-800 h-2 rounded-full overflow-hidden">
-                    <div className="bg-emerald-500 h-full" style={{ width: '51%' }} />
-                  </div>
+              ) : (
+                <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+                  {monthlyBreakdown.map((m) => {
+                    const settled = m.greens + m.reds;
+                    const greenPct = settled > 0 ? Math.round((m.greens / settled) * 100) : 0;
+                    const redPct = settled > 0 ? Math.round((m.reds / settled) * 100) : 0;
+                    const label = m.month.includes('-') ? m.month.split('-').reverse().join(' / ') : m.month;
+                    return (
+                      <div key={m.month} className="bg-slate-900 border border-slate-800 rounded-xl p-4 space-y-2.5">
+                        <div className="flex justify-between items-center border-b border-slate-800 pb-2">
+                          <span className="font-bold text-white text-sm">{label}</span>
+                          <span className="text-xs px-2 py-0.5 rounded-full bg-slate-800 text-slate-300">{m.total} Bilhetes</span>
+                        </div>
+                        <div className="text-xs space-y-1.5 text-slate-300">
+                          <div className="flex justify-between">
+                            <span className="text-emerald-400 font-medium">Greens:</span>
+                            <span className="font-bold text-white">{m.greens} ({greenPct}%)</span>
+                          </div>
+                          <div className="flex justify-between">
+                            <span className="text-rose-400 font-medium">Reds:</span>
+                            <span className="font-bold text-white">{m.reds} ({redPct}%)</span>
+                          </div>
+                          {m.pendings > 0 && (
+                            <div className="flex justify-between">
+                              <span className="text-amber-400 font-medium">Pendentes:</span>
+                              <span className="font-bold text-amber-400">{m.pendings} aguardando</span>
+                            </div>
+                          )}
+                        </div>
+                        <div className="w-full bg-slate-800 h-2 rounded-full overflow-hidden flex">
+                          <div className="bg-emerald-500 h-full" style={{ width: `${greenPct}%` }} />
+                          <div className="bg-rose-500 h-full" style={{ width: `${redPct}%` }} />
+                        </div>
+                      </div>
+                    );
+                  })}
                 </div>
-
-                <div className="bg-slate-900 border border-slate-800 rounded-xl p-4 space-y-2.5">
-                  <div className="flex justify-between items-center border-b border-slate-800 pb-2">
-                    <span className="font-bold text-white text-sm">Novembro / 2026</span>
-                    <span className="text-xs px-2 py-0.5 rounded-full bg-slate-800 text-slate-300">24 Bilhetes</span>
-                  </div>
-                  <div className="text-xs space-y-1.5 text-slate-300">
-                    <div className="flex justify-between">
-                      <span className="text-emerald-400 font-medium">Greens:</span>
-                      <span className="font-bold text-white">5 (35.7% liquidadas)</span>
-                    </div>
-                    <div className="flex justify-between">
-                      <span className="text-rose-400 font-medium">Reds:</span>
-                      <span className="font-bold text-white">5</span>
-                    </div>
-                    <div className="flex justify-between">
-                      <span className="text-amber-400 font-medium">Pendentes:</span>
-                      <span className="font-bold text-amber-400">14 aguardando</span>
-                    </div>
-                  </div>
-                  <div className="w-full bg-slate-800 h-2 rounded-full overflow-hidden flex">
-                    <div className="bg-emerald-500 h-full" style={{ width: '25%' }} />
-                    <div className="bg-rose-500 h-full" style={{ width: '25%' }} />
-                    <div className="bg-amber-500 h-full" style={{ width: '50%' }} />
-                  </div>
-                </div>
-              </div>
+              )}
             </div>
 
             {/* Explorador de Todos os Bilhetes / Jogos Individuais */}
@@ -1645,6 +1771,11 @@ Diagnóstico de Clubes:
 
                   {/* Lista dos Bilhetes */}
                   <div className="space-y-3 max-h-[500px] overflow-y-auto pr-1">
+                    {filteredTickets.length === 0 ? (
+                      <div className="text-center py-8 text-xs text-slate-400 bg-slate-950/60 rounded-xl border border-slate-800">
+                        Nenhum bilhete registrado ainda no Balanço Financeiro.
+                      </div>
+                    ) : null}
                 {filteredTickets.map((t) => {
                   const isExpanded = expandedTicketId === t.id;
                   const isGreen = t.status === 'Ganha';
@@ -1774,74 +1905,69 @@ Diagnóstico de Clubes:
                 </span>
                 <div>
                   <h3 className="text-lg sm:text-xl font-bold text-white">
-                    Análise dos 86 Bilientes GREEN: Onde Tivemos Sucesso
+                    Análise dos {summary.totalGreens} Bilhetes GREEN
                   </h3>
                   <p className="text-xs sm:text-sm text-slate-300 mt-0.5">
-                    Média de <strong className="text-emerald-400">3,76 gols por partida</strong> nos bilhetes vitoriosos.
+                    Média de <strong className="text-emerald-400">{summary.avgGoalsInGreens} gols por partida</strong> nas seleções vencedoras.
                   </p>
                 </div>
               </div>
             </div>
 
-            {/* 3 Pilares dos GREENS */}
-            <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
-              {RAIO_X_GREEN_PATTERNS.map((p) => (
-                <div key={p.id} className="bg-slate-900 border border-slate-800 rounded-xl p-4 space-y-3">
-                  <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-emerald-500/10 text-emerald-400 border border-emerald-500/30">
-                    {p.stats}
-                  </span>
-                  <h4 className="font-bold text-white text-sm">{p.title}</h4>
-                  <p className="text-xs text-slate-400 leading-relaxed">{p.description}</p>
-                  <div className="pt-2 border-t border-slate-800 space-y-1">
-                    <span className="text-[10px] uppercase font-bold text-slate-300 block">Exemplos Vitoriosos:</span>
-                    <ul className="text-xs text-slate-400 space-y-0.5">
-                      {p.examples.map((ex, i) => (
-                        <li key={i} className="flex items-center gap-1.5">
-                          <Check className="w-3 h-3 text-emerald-400 shrink-0" />
-                          <span>{ex}</span>
-                        </li>
-                      ))}
-                    </ul>
-                  </div>
-                </div>
-              ))}
-            </div>
+            {summary.totalGreens === 0 ? (
+              <div className="bg-slate-900 border border-slate-800 rounded-xl p-8 text-center text-xs text-slate-400">
+                Nenhum bilhete GREEN registrado ainda. Quando suas apostas manuais vencerem, os padrões detalhados aparecerão aqui.
+              </div>
+            ) : (
+              <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3">
+                {unifiedTickets
+                  .filter((t) => t.status === 'Ganha')
+                  .slice(0, 12)
+                  .map((t) => (
+                    <div key={t.id} className="bg-slate-900 border border-emerald-800/40 rounded-xl p-4 space-y-2">
+                      <div className="flex justify-between items-center text-xs">
+                        <span className="font-bold text-emerald-400">#{t.ticketNumber} • {t.date}</span>
+                        <span className="font-bold text-white">Odd @{t.odd.toFixed(2)}</span>
+                      </div>
+                      <p className="text-xs font-bold text-white line-clamp-2">{t.title}</p>
+                      <div className="text-[11px] text-slate-400">
+                        {t.greenLegsCount}/{t.totalLegsCount} seleções vencedoras
+                      </div>
+                    </div>
+                  ))}
+              </div>
+            )}
 
             {/* Matriz Comparativa */}
             <div className="bg-slate-900 rounded-2xl border border-slate-800 p-5 space-y-3">
               <h4 className="text-sm font-bold text-white flex items-center gap-2">
                 <BarChart3 className="w-4 h-4 text-emerald-400" />
-                O que diferencia as apostas GREEN das apostas RED no Over 1.5
+                Comparativo entre Seleções GREEN e RED
               </h4>
               <div className="overflow-x-auto">
                 <table className="w-full text-xs text-left text-slate-300">
                   <thead className="bg-slate-950 text-slate-400 uppercase text-[10px] tracking-wider border-b border-slate-800">
                     <tr>
-                      <th className="p-3">Critério de Seleção</th>
-                      <th className="p-3 text-emerald-400">Bilhetes GREEN (Vencedores)</th>
-                      <th className="p-3 text-rose-400">Bilhetes RED (Perdidos)</th>
+                      <th className="p-3">Indicador</th>
+                      <th className="p-3 text-emerald-400">Bilhetes GREEN</th>
+                      <th className="p-3 text-rose-400">Bilhetes RED</th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-slate-800">
                     <tr>
-                      <td className="p-3 font-semibold text-white">Média de Gols</td>
-                      <td className="p-3 text-emerald-400 font-bold">3,76 gols por partida</td>
-                      <td className="p-3 text-rose-400 font-bold">0,65 gols na perna perdedora</td>
+                      <td className="p-3 font-semibold text-white">Média de Gols por Seleção</td>
+                      <td className="p-3 text-emerald-400 font-bold">{summary.avgGoalsInGreens} gols/partida</td>
+                      <td className="p-3 text-rose-400 font-bold">{summary.avgGoalsInFailedLegs} gols na seleção perdida</td>
                     </tr>
                     <tr>
-                      <td className="p-3 font-semibold text-white">Tipo de Competição</td>
-                      <td className="p-3 text-slate-300">Ligas de alta transição (MLS, Holanda, Alemanha, México, Polônia)</td>
-                      <td className="p-3 text-slate-300">Ligas periféricas defensivas (Nigéria, Chipre, Iraque, Azerbaijão)</td>
+                      <td className="p-3 font-semibold text-white">Quantidade de Bilhetes</td>
+                      <td className="p-3 text-emerald-400 font-bold">{summary.totalGreens}</td>
+                      <td className="p-3 text-rose-400 font-bold">{summary.totalReds}</td>
                     </tr>
                     <tr>
-                      <td className="p-3 font-semibold text-white">Comportamento do Adversário</td>
-                      <td className="p-3 text-slate-300">Transição aberta, linhas altas e busca pelo empate</td>
-                      <td className="p-3 text-slate-300">Linha de 5 zagueiros e retranca intransponível</td>
-                    </tr>
-                    <tr>
-                      <td className="p-3 font-semibold text-white">Primeiro Gol</td>
-                      <td className="p-3 text-slate-300">Acontece antes dos 35 minutos do 1º tempo</td>
-                      <td className="p-3 text-slate-300">0-0 prolongado até os 75' ou gol solitário</td>
+                      <td className="p-3 font-semibold text-white">Seleções Individuais</td>
+                      <td className="p-3 text-emerald-400 font-bold">{summary.totalLegsGreen}</td>
+                      <td className="p-3 text-rose-400 font-bold">{summary.totalLegsRed}</td>
                     </tr>
                   </tbody>
                 </table>
@@ -1862,47 +1988,22 @@ Diagnóstico de Clubes:
                 </span>
                 <div>
                   <h3 className="text-lg sm:text-xl font-bold text-white">
-                    Análise Profunda dos 76 Bilhetes RED: Onde Ocorreram as Perdas
+                    Análise dos {summary.totalReds} Bilhetes RED
                   </h3>
                   <p className="text-xs sm:text-sm text-slate-300 mt-0.5">
-                    Em exatamente <strong className="text-rose-400 font-bold">75,0% das perdas</strong>, 2 jogos bateram o Over 1.5 e apenas 1 falhou por 0-0 ou 1-0.
+                    Em <strong className="text-rose-400 font-bold">{summary.singleLegFailRate}% das perdas</strong>, a falha ocorreu por apenas 1 seleção isolada.
                   </p>
                 </div>
               </div>
             </div>
 
-            {/* Os 5 Padrões Recorrentes de Erro */}
-            <div className="space-y-3">
-              <h4 className="text-sm font-bold text-white flex items-center gap-2">
-                <AlertTriangle className="w-4 h-4 text-amber-400" />
-                Padrões Recorrentes Identificados nas Derrotas
-              </h4>
-              <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
-                {RAIO_X_ERROR_PATTERNS.map((err) => (
-                  <div key={err.id} className="bg-slate-900 border border-slate-800 rounded-xl p-4 space-y-2">
-                    <div className="flex justify-between items-start gap-2">
-                      <span className="font-bold text-white text-xs sm:text-sm">{err.title}</span>
-                      <span className="text-[10px] font-bold px-2 py-0.5 rounded bg-rose-500/10 text-rose-400 border border-rose-500/30 whitespace-nowrap">
-                        {err.frequency}
-                      </span>
-                    </div>
-                    <p className="text-xs text-slate-400 leading-relaxed">{err.description}</p>
-                    <div className="pt-2 border-t border-slate-800 text-xs">
-                      <strong className="text-emerald-400">Solução Prática:</strong>{' '}
-                      <span className="text-slate-300">{err.countermeasure}</span>
-                    </div>
-                  </div>
-                ))}
-              </div>
-            </div>
-
-            {/* Visualizador de Todos os 76 REDs com placar real + Filtro Casa vs Fora */}
+            {/* Visualizador de REDs com placar real + Filtro Casa vs Fora */}
             <div className="bg-slate-900 rounded-2xl border border-slate-800 p-5 space-y-3">
               <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
                 <h4 className="text-sm font-bold text-white flex items-center gap-2">
                   <span>Relação Detalhada dos Bilhetes RED</span>
                   <span className="text-xs text-rose-400 font-medium">
-                    ({filteredDetailedReds.length} de {RAIO_X_DETAILED_REDS.length} bilhetes)
+                    ({filteredDetailedReds.length} de {computedDetailedReds.length} bilhetes)
                   </span>
                 </h4>
                 <div className="flex flex-wrap gap-1.5">
@@ -1926,6 +2027,11 @@ Diagnóstico de Clubes:
                 </div>
               </div>
               <div className="space-y-3 max-h-[500px] overflow-y-auto pr-1">
+                {filteredDetailedReds.length === 0 ? (
+                  <div className="text-center py-8 text-xs text-slate-400 bg-slate-950/60 rounded-xl border border-slate-800">
+                    Nenhum bilhete RED registrado ainda.
+                  </div>
+                ) : null}
                 {filteredDetailedReds.map((r) => (
                   <div key={r.id} className="bg-slate-950 p-3.5 rounded-xl border border-slate-800/80 space-y-2">
                     <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-1 text-xs">
@@ -2001,7 +2107,7 @@ Diagnóstico de Clubes:
         {activeTab === 'casa-vs-fora' && renderCasaVsForaBoard()}
 
         {/* ======================================================== */}
-        {/* 4. RANKING COMPLETO DE LIGAS (125 LIGAS NOMINAIS) */}
+        {/* 5. RANKING COMPLETO DE LIGAS */}
         {/* ======================================================== */}
         {activeTab === 'ranking-ligas' && (
           <div className="space-y-5">
@@ -2009,16 +2115,16 @@ Diagnóstico de Clubes:
               <div>
                 <h3 className="text-base sm:text-lg font-bold text-white flex items-center gap-2">
                   <Globe className="w-5 h-5 text-indigo-400" />
-                  Ranking Nominal de Todas as 125 Competições
+                  Ranking Nominal de Competições ({computedLeagues.length})
                 </h3>
                 <p className="text-xs text-slate-400">
-                  Todas as ligas e copas identificadas com nome completo e país (sem classificações genéricas).
+                  Competições auditadas dinamicamente com base nos bilhetes manuais cadastrados.
                 </p>
               </div>
 
               <div className="flex flex-wrap items-center gap-2">
                 {[
-                  { id: 'all', label: 'Todas (125)' },
+                  { id: 'all', label: `Todas (${computedLeagues.length})` },
                   { id: 'RECOMENDADA', label: 'Recomendadas (Alta Confiança)' },
                   { id: 'EVITAR', label: 'Alto Risco (Evitar)' },
                 ].map((btn) => (
@@ -2049,7 +2155,7 @@ Diagnóstico de Clubes:
               />
             </div>
 
-            {/* Tabela Oficial das 125 Ligas */}
+            {/* Tabela das Ligas */}
             <div className="bg-slate-900 rounded-2xl border border-slate-800 overflow-hidden">
               <div className="overflow-x-auto max-h-[600px] overflow-y-auto">
                 <table className="w-full text-xs text-left text-slate-300">
@@ -2066,45 +2172,53 @@ Diagnóstico de Clubes:
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-slate-800">
-                    {filteredLeagues.map((l, idx) => (
-                      <tr key={idx} className="hover:bg-slate-800/40 transition">
-                        <td className="p-3 font-bold text-white flex items-center gap-2">
-                          <Globe className="w-3.5 h-3.5 text-slate-500 shrink-0" />
-                          <span>{l.name}</span>
-                        </td>
-                        <td className="p-3 text-slate-400">{l.country}</td>
-                        <td className="p-3 text-center font-semibold text-slate-200">{l.totalMatches}</td>
-                        <td className="p-3 text-center font-bold text-emerald-400">{l.greens}</td>
-                        <td className="p-3 text-center font-bold text-rose-400">{l.reds}</td>
-                        <td className="p-3 text-center">
-                          <span
-                            className={`font-black px-2 py-0.5 rounded text-[11px] ${
-                              l.winRate >= 80
-                                ? 'bg-emerald-500/10 text-emerald-400 border border-emerald-500/30'
-                                : l.winRate <= 60 && (l.greens + l.reds) >= 2
-                                ? 'bg-rose-500/10 text-rose-400 border border-rose-500/30'
-                                : 'bg-slate-800 text-slate-300'
-                            }`}
-                          >
-                            {l.winRate}%
-                          </span>
-                        </td>
-                        <td className="p-3 text-center text-slate-300 font-semibold">{l.avgGoals}</td>
-                        <td className="p-3">
-                          <span
-                            className={`inline-block px-2 py-0.5 rounded text-[10px] font-bold uppercase tracking-wider ${
-                              l.classification === 'RECOMENDADA'
-                                ? 'bg-emerald-500/15 text-emerald-400 border border-emerald-500/30'
-                                : l.classification === 'EVITAR'
-                                ? 'bg-rose-500/15 text-rose-400 border border-rose-500/30'
-                                : 'bg-slate-800 text-slate-400'
-                            }`}
-                          >
-                            {l.tierLabel}
-                          </span>
+                    {filteredLeagues.length === 0 ? (
+                      <tr>
+                        <td colSpan={8} className="p-8 text-center text-xs text-slate-400">
+                          Nenhuma competição registrada até o momento.
                         </td>
                       </tr>
-                    ))}
+                    ) : (
+                      filteredLeagues.map((l, idx) => (
+                        <tr key={idx} className="hover:bg-slate-800/40 transition">
+                          <td className="p-3 font-bold text-white flex items-center gap-2">
+                            <Globe className="w-3.5 h-3.5 text-slate-500 shrink-0" />
+                            <span>{l.name}</span>
+                          </td>
+                          <td className="p-3 text-slate-400">{l.country}</td>
+                          <td className="p-3 text-center font-semibold text-slate-200">{l.totalMatches}</td>
+                          <td className="p-3 text-center font-bold text-emerald-400">{l.greens}</td>
+                          <td className="p-3 text-center font-bold text-rose-400">{l.reds}</td>
+                          <td className="p-3 text-center">
+                            <span
+                              className={`font-black px-2 py-0.5 rounded text-[11px] ${
+                                l.winRate >= 80
+                                  ? 'bg-emerald-500/10 text-emerald-400 border border-emerald-500/30'
+                                  : l.winRate <= 60 && (l.greens + l.reds) >= 2
+                                  ? 'bg-rose-500/10 text-rose-400 border border-rose-500/30'
+                                  : 'bg-slate-800 text-slate-300'
+                              }`}
+                            >
+                              {l.winRate}%
+                            </span>
+                          </td>
+                          <td className="p-3 text-center text-slate-300 font-semibold">{l.avgGoals}</td>
+                          <td className="p-3">
+                            <span
+                              className={`inline-block px-2 py-0.5 rounded text-[10px] font-bold uppercase tracking-wider ${
+                                l.classification === 'RECOMENDADA'
+                                  ? 'bg-emerald-500/15 text-emerald-400 border border-emerald-500/30'
+                                  : l.classification === 'EVITAR'
+                                  ? 'bg-rose-500/15 text-rose-400 border border-rose-500/30'
+                                  : 'bg-slate-800 text-slate-400'
+                              }`}
+                            >
+                              {l.tierLabel}
+                            </span>
+                          </td>
+                        </tr>
+                      ))
+                    )}
                   </tbody>
                 </table>
               </div>
@@ -2113,7 +2227,7 @@ Diagnóstico de Clubes:
         )}
 
         {/* ======================================================== */}
-        {/* 5. RANKING COMPLETO DE CLUBES (599 CLUBES) */}
+        {/* 6. RANKING COMPLETO DE CLUBES */}
         {/* ======================================================== */}
         {activeTab === 'ranking-clubes' && (
           <div className="space-y-5">
@@ -2124,15 +2238,15 @@ Diagnóstico de Clubes:
                   Relação Completa de Clubes Auditados
                 </h3>
                 <p className="text-xs text-slate-400">
-                  Desempenho real de cada equipe participante nos 176 jogos catalogados no Balanço.
+                  Desempenho real de cada equipe participante nos {summary.totalTickets} bilhetes registrados no Balanço.
                 </p>
               </div>
 
               <div className="flex flex-wrap items-center gap-2">
                 {[
-                  { id: 'all', label: 'Todos os Clubes (599)' },
-                  { id: 'MAIOR_ASSERTIVIDADE', label: 'Maior Assertividade (139)' },
-                  { id: 'RISCO_RED', label: 'Maior Risco de RED (25)' },
+                  { id: 'all', label: `Todos os Clubes (${computedClubs.length})` },
+                  { id: 'MAIOR_ASSERTIVIDADE', label: `Maior Assertividade (${topAssertiveClubs.length})` },
+                  { id: 'RISCO_RED', label: `Maior Risco de RED (${highRiskClubs.length})` },
                   { id: 'EM_OBSERVACAO', label: 'Em Observação' },
                 ].map((btn) => (
                   <button
@@ -2179,30 +2293,38 @@ Diagnóstico de Clubes:
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-slate-800">
-                    {filteredClubs.slice(0, 80).map((c, idx) => (
-                      <tr key={idx} className="hover:bg-slate-800/40 transition">
-                        <td className="p-3 font-bold text-white">{c.name}</td>
-                        <td className="p-3 text-slate-400">{c.country} • {c.league}</td>
-                        <td className="p-3 text-center font-semibold text-slate-200">{c.totalMatches}</td>
-                        <td className="p-3 text-center font-bold text-emerald-400">{c.greens}</td>
-                        <td className="p-3 text-center font-bold text-rose-400">{c.reds}</td>
-                        <td className="p-3 text-center">
-                          <span
-                            className={`font-black px-2 py-0.5 rounded text-[11px] ${
-                              c.winRate >= 80 && (c.greens + c.reds) >= 2
-                                ? 'bg-emerald-500/10 text-emerald-400 border border-emerald-500/30'
-                                : c.winRate <= 60 && c.reds >= 2
-                                ? 'bg-rose-500/10 text-rose-400 border border-rose-500/30'
-                                : 'bg-slate-800 text-slate-300'
-                            }`}
-                          >
-                            {c.winRate}%
-                          </span>
+                    {filteredClubs.length === 0 ? (
+                      <tr>
+                        <td colSpan={8} className="p-8 text-center text-xs text-slate-400">
+                          Nenhum clube auditado até o momento.
                         </td>
-                        <td className="p-3 text-center text-slate-300 font-semibold">{c.avgGoals}</td>
-                        <td className="p-3 text-slate-300 text-[11px] max-w-xs">{c.diagnosticNote}</td>
                       </tr>
-                    ))}
+                    ) : (
+                      filteredClubs.slice(0, 80).map((c, idx) => (
+                        <tr key={idx} className="hover:bg-slate-800/40 transition">
+                          <td className="p-3 font-bold text-white">{c.name}</td>
+                          <td className="p-3 text-slate-400">{c.country} • {c.league}</td>
+                          <td className="p-3 text-center font-semibold text-slate-200">{c.totalMatches}</td>
+                          <td className="p-3 text-center font-bold text-emerald-400">{c.greens}</td>
+                          <td className="p-3 text-center font-bold text-rose-400">{c.reds}</td>
+                          <td className="p-3 text-center">
+                            <span
+                              className={`font-black px-2 py-0.5 rounded text-[11px] ${
+                                c.winRate >= 80 && (c.greens + c.reds) >= 2
+                                  ? 'bg-emerald-500/10 text-emerald-400 border border-emerald-500/30'
+                                  : c.winRate <= 60 && c.reds >= 2
+                                  ? 'bg-rose-500/10 text-rose-400 border border-rose-500/30'
+                                  : 'bg-slate-800 text-slate-300'
+                              }`}
+                            >
+                              {c.winRate}%
+                            </span>
+                          </td>
+                          <td className="p-3 text-center text-slate-300 font-semibold">{c.avgGoals}</td>
+                          <td className="p-3 text-slate-300 text-[11px] max-w-xs">{c.diagnosticNote}</td>
+                        </tr>
+                      ))
+                    )}
                   </tbody>
                 </table>
               </div>
@@ -2211,7 +2333,7 @@ Diagnóstico de Clubes:
         )}
 
         {/* ======================================================== */}
-        {/* 6. CLUBES RECOMENDADOS (ALTA ASSERTIVIDADE) */}
+        {/* 7. CLUBES RECOMENDADOS (ALTA ASSERTIVIDADE) */}
         {/* ======================================================== */}
         {activeTab === 'clubes-recomendados' && (
           <div className="space-y-5">
@@ -2222,40 +2344,46 @@ Diagnóstico de Clubes:
                 </span>
                 <div>
                   <h3 className="text-lg font-bold text-white">
-                    Clubes com Maior Assertividade no Over 1.5 (Priorizar)
+                    Clubes com Maior Assertividade (Priorizar)
                   </h3>
                   <p className="text-xs text-slate-300 mt-0.5">
-                    Equipes com excelente volume ofensivo e 100% de cumprimento da linha nos registros do Balanço.
+                    Equipes com histórico positivo consistente nos registros manuais do Balanço Financeiro.
                   </p>
                 </div>
               </div>
             </div>
 
-            <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3">
-              {MASTER_TOP_ASSERTIVE_CLUBS.slice(0, 30).map((c, i) => (
-                <div key={i} className="bg-slate-900 border border-slate-800/80 rounded-xl p-4 space-y-2 hover:border-emerald-700/50 transition">
-                  <div className="flex justify-between items-start">
-                    <div>
-                      <span className="font-bold text-white text-sm block">{c.name}</span>
-                      <span className="text-[10px] text-slate-400">{c.country} • {c.league}</span>
+            {topAssertiveClubs.length === 0 ? (
+              <div className="bg-slate-900 border border-slate-800 rounded-xl p-8 text-center text-xs text-slate-400">
+                Nenhum clube recomendado calculado ainda. Os clubes aparecerão automaticamente após registrar apostas manuais.
+              </div>
+            ) : (
+              <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3">
+                {topAssertiveClubs.slice(0, 30).map((c, i) => (
+                  <div key={i} className="bg-slate-900 border border-slate-800/80 rounded-xl p-4 space-y-2 hover:border-emerald-700/50 transition">
+                    <div className="flex justify-between items-start">
+                      <div>
+                        <span className="font-bold text-white text-sm block">{c.name}</span>
+                        <span className="text-[10px] text-slate-400">{c.country} • {c.league}</span>
+                      </div>
+                      <span className="text-xs font-black text-emerald-400 bg-emerald-950 px-2 py-0.5 rounded border border-emerald-800">
+                        {c.greens} Greens ({c.winRate}%)
+                      </span>
                     </div>
-                    <span className="text-xs font-black text-emerald-400 bg-emerald-950 px-2 py-0.5 rounded border border-emerald-800">
-                      {c.greens} Greens ({c.winRate}%)
-                    </span>
+                    <p className="text-xs text-slate-300">{c.diagnosticNote}</p>
+                    <div className="text-[10px] text-slate-400 pt-1.5 border-t border-slate-800 flex justify-between">
+                      <span>Média de Gols: {c.avgGoals}</span>
+                      <span className="text-emerald-400 font-bold">✓ Recomendado</span>
+                    </div>
                   </div>
-                  <p className="text-xs text-slate-300">{c.diagnosticNote}</p>
-                  <div className="text-[10px] text-slate-400 pt-1.5 border-t border-slate-800 flex justify-between">
-                    <span>Média de Gols: {c.avgGoals}</span>
-                    <span className="text-emerald-400 font-bold">✓ Recomendado</span>
-                  </div>
-                </div>
-              ))}
-            </div>
+                ))}
+              </div>
+            )}
           </div>
         )}
 
         {/* ======================================================== */}
-        {/* 7. CLUBES PARA EVITAR (MAIOR RISCO DE RED) */}
+        {/* 8. CLUBES PARA EVITAR (MAIOR RISCO DE RED) */}
         {/* ======================================================== */}
         {activeTab === 'clubes-evitar' && (
           <div className="space-y-5">
@@ -2269,32 +2397,38 @@ Diagnóstico de Clubes:
                     Clubes com Maior Risco de RED (Evitar nas Próximas Seleções)
                   </h3>
                   <p className="text-xs text-slate-300 mt-0.5">
-                    Equipes envolvidas em múltiplos REDs, com placares travados em 0-0 ou 1-0 no histórico do app.
+                    Equipes envolvidas em múltiplos REDs no histórico recente do aplicativo.
                   </p>
                 </div>
               </div>
             </div>
 
-            <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
-              {MASTER_HIGH_RISK_CLUBS.map((c, i) => (
-                <div key={i} className="bg-slate-900 border border-slate-800/80 rounded-xl p-4 space-y-2 hover:border-rose-700/50 transition">
-                  <div className="flex justify-between items-start">
-                    <div>
-                      <span className="font-bold text-white text-sm block">{c.name}</span>
-                      <span className="text-[10px] text-slate-400">{c.country} • {c.league}</span>
+            {highRiskClubs.length === 0 ? (
+              <div className="bg-slate-900 border border-slate-800 rounded-xl p-8 text-center text-xs text-slate-400">
+                Nenhum clube sinalizado com risco de RED até o momento.
+              </div>
+            ) : (
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                {highRiskClubs.map((c, i) => (
+                  <div key={i} className="bg-slate-900 border border-slate-800/80 rounded-xl p-4 space-y-2 hover:border-rose-700/50 transition">
+                    <div className="flex justify-between items-start">
+                      <div>
+                        <span className="font-bold text-white text-sm block">{c.name}</span>
+                        <span className="text-[10px] text-slate-400">{c.country} • {c.league}</span>
+                      </div>
+                      <span className="text-xs font-black text-rose-400 bg-rose-950 px-2 py-0.5 rounded border border-rose-800">
+                        {c.reds} REDs acumulados
+                      </span>
                     </div>
-                    <span className="text-xs font-black text-rose-400 bg-rose-950 px-2 py-0.5 rounded border border-rose-800">
-                      {c.reds} REDs acumulados
-                    </span>
+                    <p className="text-xs text-slate-300">{c.diagnosticNote}</p>
+                    <div className="text-[10px] text-slate-400 pt-1.5 border-t border-slate-800 flex justify-between">
+                      <span>Jogos no App: {c.totalMatches}</span>
+                      <span className="text-rose-400 font-bold">⛔ Evitar</span>
+                    </div>
                   </div>
-                  <p className="text-xs text-slate-300">{c.diagnosticNote}</p>
-                  <div className="text-[10px] text-slate-400 pt-1.5 border-t border-slate-800 flex justify-between">
-                    <span>Jogos no App: {c.totalMatches}</span>
-                    <span className="text-rose-400 font-bold">⛔ Evitar no Over 1.5</span>
-                  </div>
-                </div>
-              ))}
-            </div>
+                ))}
+              </div>
+            )}
           </div>
         )}
 

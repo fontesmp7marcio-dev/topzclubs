@@ -20,7 +20,7 @@ const NotificacoesView = React.lazy(() => import('./components/NotificacoesView'
 import { calculateStandings } from './utils/standings';
 import { getBrasiliaTodayStr, addDaysToDateStr } from './utils/dateUtils';
 import { isFemaleOrWomensMatch } from './utils/femaleFilter';
-import { filterTeamPastMatches, calculateTeamEmojis, generateFallbackTeamMatches } from './utils/competitionFilter';
+import { filterTeamPastMatches, calculateTeamEmojis } from './utils/competitionFilter';
 import { autoCheckAndRenewPushSubscription } from './utils/pushManager';
 import { X, Shield } from 'lucide-react';
 import { TeamCrest } from './components/TeamCrest';
@@ -55,7 +55,8 @@ export default function App() {
   const [supabaseFavorites, setSupabaseFavorites] = useState<{ id: number; name: string; country: string; league?: string }[]>(USER_FAVORITE_CLUBS_DATA);
   const [teamRawMatches, setTeamRawMatches] = useState<Record<string | number, MatchItem[]>>(() => {
     try {
-      const saved = localStorage.getItem('topzclubs_team_raw_matches_v2');
+      localStorage.removeItem('topzclubs_team_raw_matches_v2');
+      const saved = localStorage.getItem('topzclubs_team_raw_matches_v3');
       return saved ? JSON.parse(saved) : {};
     } catch {
       return {};
@@ -71,7 +72,7 @@ export default function App() {
     const timer = setTimeout(() => {
       try {
         if (Object.keys(teamRawMatches).length > 0) {
-          localStorage.setItem('topzclubs_team_raw_matches_v2', JSON.stringify(teamRawMatches));
+          localStorage.setItem('topzclubs_team_raw_matches_v3', JSON.stringify(teamRawMatches));
         }
       } catch {}
     }, 800);
@@ -130,8 +131,8 @@ export default function App() {
       .then((data) => {
         if (data && data.matches && Object.keys(data.matches).length > 0) {
           setTeamRawMatches((prev) => ({
-            ...data.matches,
             ...prev,
+            ...data.matches,
           }));
         }
       })
@@ -228,31 +229,15 @@ export default function App() {
       return undefined;
     };
 
-    // Determine relevant clubs: those with actual matches in teamRawMatches or playing in dateMatches
-    const activeTeamsSet = new Set<string>();
-    if (dateMatches && dateMatches.length > 0) {
-      dateMatches.forEach((m) => {
-        if (m.team1) activeTeamsSet.add(normalizeTeamName(m.team1));
-        if (m.team2) activeTeamsSet.add(normalizeTeamName(m.team2));
-      });
-    }
-
-    const processTeam = (name: string, id?: number, isPlayingToday = false) => {
+    const processTeam = (name: string, id?: number) => {
       const norm = normalizeTeamName(name);
       if (!norm || forms[norm]) return;
       const raw = findRawMatches(name, id);
       const dictId = getTeamId(name);
       const effectiveId = id || dictId || 10000;
 
-      let listToUse: MatchItem[] | undefined = raw;
-      if (!listToUse || listToUse.length === 0) {
-        if (isPlayingToday) {
-          listToUse = generateFallbackTeamMatches(name, effectiveId);
-        }
-      }
-
-      if (listToUse && listToUse.length > 0) {
-        const filtered = filterTeamPastMatches(listToUse, filters, name, effectiveId);
+      if (raw && raw.length > 0) {
+        const filtered = filterTeamPastMatches(raw, filters, name, effectiveId);
         const emojis = calculateTeamEmojis(filtered, filters.window || 5);
         if (emojis.length > 0) {
           if (id) forms[id] = emojis;
@@ -265,18 +250,16 @@ export default function App() {
     };
 
     allFavList.forEach((fav) => {
-      const norm = normalizeTeamName(fav.name);
-      const isPlayingToday = norm ? activeTeamsSet.has(norm) : false;
-      processTeam(fav.name, fav.id, isPlayingToday);
+      processTeam(fav.name, fav.id);
     });
 
     if (dateMatches && dateMatches.length > 0) {
       dateMatches.forEach((m) => {
         if (m.team1 && isTeamNameInFavorites(m.team1, allFavList)) {
-          processTeam(m.team1, m.team1Id, true);
+          processTeam(m.team1, m.team1Id);
         }
         if (m.team2 && isTeamNameInFavorites(m.team2, allFavList)) {
-          processTeam(m.team2, m.team2Id, true);
+          processTeam(m.team2, m.team2Id);
         }
       });
     }

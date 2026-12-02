@@ -8,7 +8,6 @@ import {
   filterTeamPastMatches,
   calculateTeamEmojis,
   calculateMatchEmoji,
-  generateFallbackTeamMatches,
   getEndingFireStreak,
   getEndingLossStreak,
 } from '../utils/competitionFilter';
@@ -26,168 +25,6 @@ interface TeamDetailModalProps {
   onUpdateTeamMatches?: (teamId: number, matches: MatchItem[], teamName?: string) => void;
 }
 
-// Fallback league rosters to provide context for upcoming matches
-const LEAGUE_ROSTERS: Record<string, { country: string; league: string; clubs: { name: string; id: number }[] }> = {
-  spain: {
-    country: 'Espanha',
-    league: 'La Liga',
-    clubs: [
-      { name: 'Real Madrid', id: 8633 },
-      { name: 'Barcelona', id: 8634 },
-      { name: 'Atlético Madrid', id: 9906 },
-      { name: 'Real Sociedad', id: 8560 },
-      { name: 'Athletic Club', id: 8315 },
-      { name: 'Villarreal', id: 10205 },
-      { name: 'Real Betis', id: 8603 },
-      { name: 'Sevilla', id: 8302 },
-      { name: 'Celta Vigo', id: 8521 },
-      { name: 'Osasuna', id: 8371 },
-      { name: 'Valencia', id: 10267 },
-      { name: 'Mallorca', id: 8661 },
-    ],
-  },
-  england: {
-    country: 'Inglaterra',
-    league: 'Premier League',
-    clubs: [
-      { name: 'Manchester City', id: 8456 },
-      { name: 'Arsenal', id: 9825 },
-      { name: 'Liverpool', id: 8650 },
-      { name: 'Aston Villa', id: 10252 },
-      { name: 'Tottenham', id: 8586 },
-      { name: 'Chelsea', id: 8455 },
-      { name: 'Newcastle', id: 10261 },
-      { name: 'Manchester United', id: 10260 },
-      { name: 'West Ham', id: 8654 },
-      { name: 'Brighton', id: 10204 },
-    ],
-  },
-  germany: {
-    country: 'Alemanha',
-    league: 'Bundesliga',
-    clubs: [
-      { name: 'Bayern Munich', id: 9823 },
-      { name: 'Bayer Leverkusen', id: 8178 },
-      { name: 'Borussia Dortmund', id: 9789 },
-      { name: 'RB Leipzig', id: 178475 },
-      { name: 'Eintracht Frankfurt', id: 9810 },
-      { name: 'Stuttgart', id: 10269 },
-    ],
-  },
-  italy: {
-    country: 'Itália',
-    league: 'Serie A',
-    clubs: [
-      { name: 'Inter', id: 8636 },
-      { name: 'AC Milan', id: 8564 },
-      { name: 'Juventus', id: 9885 },
-      { name: 'Atalanta', id: 8524 },
-      { name: 'Roma', id: 8686 },
-      { name: 'Lazio', id: 8543 },
-      { name: 'Napoli', id: 9875 },
-      { name: 'Fiorentina', id: 8535 },
-    ],
-  },
-  brazil: {
-    country: 'Brasil',
-    league: 'Série A',
-    clubs: [
-      { name: 'Botafogo', id: 8517 },
-      { name: 'Palmeiras', id: 10283 },
-      { name: 'Fortaleza', id: 10280 },
-      { name: 'Flamengo', id: 9770 },
-      { name: 'São Paulo', id: 10277 },
-      { name: 'Bahia', id: 10273 },
-      { name: 'Cruzeiro', id: 9781 },
-      { name: 'Internacional', id: 8702 },
-      { name: 'Atlético-MG', id: 10272 },
-      { name: 'Corinthians', id: 9808 },
-      { name: 'Fluminense', id: 9863 },
-      { name: 'Grêmio', id: 9769 },
-    ],
-  },
-  france: {
-    country: 'França',
-    league: 'Ligue 1',
-    clubs: [
-      { name: 'PSG', id: 9847 },
-      { name: 'Monaco', id: 9829 },
-      { name: 'Marseille', id: 8587 },
-      { name: 'Lille', id: 8639 },
-      { name: 'Lyon', id: 9748 },
-      { name: 'Lens', id: 8588 },
-    ],
-  },
-  portugal: {
-    country: 'Portugal',
-    league: 'Primeira Liga',
-    clubs: [
-      { name: 'Sporting', id: 9772 },
-      { name: 'Benfica', id: 8149 },
-      { name: 'Porto', id: 9773 },
-      { name: 'Braga', id: 9771 },
-    ],
-  },
-};
-
-function generateFallbackFutureMatches(name: string, id: number, rosterKey: string): MatchItem[] {
-  const roster = LEAGUE_ROSTERS[rosterKey] || LEAGUE_ROSTERS.brazil;
-  const opponentPool = roster.clubs.filter((c) => c.name.toLowerCase() !== name.toLowerCase());
-
-  return [
-    {
-      id: `fb-f1-${id}`,
-      date: '27/09/2026',
-      time: '16:00',
-      homeTeam: name,
-      homeId: id,
-      awayTeam: opponentPool[0]?.name || 'Adversário',
-      awayId: opponentPool[0]?.id || 1001,
-      competition: roster.league,
-    },
-    {
-      id: `fb-f2-${id}`,
-      date: '01/10/2026',
-      time: '20:30',
-      homeTeam: opponentPool[1]?.name || 'Adversário',
-      awayId: id,
-      awayTeam: name,
-      homeId: opponentPool[1]?.id || 1002,
-      competition: roster.league,
-    },
-    {
-      id: `fb-f3-${id}`,
-      date: '05/10/2026',
-      time: '18:00',
-      homeTeam: name,
-      homeId: id,
-      awayTeam: opponentPool[2]?.name || 'Adversário',
-      awayId: opponentPool[2]?.id || 1003,
-      competition: roster.league,
-    },
-    {
-      id: `fb-f4-${id}`,
-      date: '09/10/2026',
-      time: '21:00',
-      homeTeam: opponentPool[3]?.name || 'Adversário',
-      homeId: opponentPool[3]?.id || 1004,
-      awayTeam: name,
-      awayId: id,
-      competition: `Copa ${roster.country}`,
-    },
-    {
-      id: `fb-f5-${id}`,
-      date: '14/10/2026',
-      time: '16:00',
-      homeTeam: name,
-      homeId: id,
-      awayTeam: opponentPool[4]?.name || 'Adversário',
-      awayId: opponentPool[4]?.id || 1005,
-      competition: roster.league,
-    },
-  ];
-}
-
 export const TeamDetailModal: React.FC<TeamDetailModalProps> = ({
   teamName,
   teamId,
@@ -202,12 +39,12 @@ export const TeamDetailModal: React.FC<TeamDetailModalProps> = ({
   const resolvedId = teamId || getTeamId(teamName) || 10000;
   const isFavorited = isTeamNameInFavorites(teamName, favorites);
 
-  // Initialize matches using passed rawMatches or deterministic generator
+  // Initialize matches exclusively from real passed rawMatches (fetched live via FotMob)
   const [allPastMatches, setAllPastMatches] = useState<MatchItem[]>(() => {
     if (rawMatches && Array.isArray(rawMatches) && rawMatches.length > 0) {
       return rawMatches;
     }
-    return generateFallbackTeamMatches(teamName, resolvedId);
+    return [];
   });
   const [futureMatches, setFutureMatches] = useState<MatchItem[]>([]);
   const [teamInfo, setTeamInfo] = useState<{ country?: string; league?: string }>({});
@@ -239,55 +76,24 @@ export const TeamDetailModal: React.FC<TeamDetailModalProps> = ({
   useEffect(() => {
     let isMounted = true;
 
-    // Detect country & roster
-    const fav = USER_FAVORITE_CLUBS_DATA.find(
+    // Reset modal state cleanly when team changes
+    if (rawMatches && Array.isArray(rawMatches) && rawMatches.length > 0) {
+      setAllPastMatches(rawMatches);
+      setIsLoading(false);
+    } else {
+      setAllPastMatches([]);
+      setIsLoading(true);
+    }
+    setFutureMatches([]);
+
+    // Detect country & league metadata from favorites list
+    const allFavs = (favorites && favorites.length > 0) ? favorites : USER_FAVORITE_CLUBS_DATA;
+    const fav = allFavs.find(
       (c) => c.name.toLowerCase() === teamName.toLowerCase() || (resolvedId && c.id === resolvedId)
     );
 
-    let rosterKey = 'brazil';
-    let country = fav?.country || 'Brasil';
-    let league = fav?.league || 'Série A';
-
-    const lower = teamName.toLowerCase();
-    if (
-      fav?.country === 'Espanha' ||
-      lower.includes('madrid') ||
-      lower.includes('barcelona') ||
-      lower.includes('sociedad') ||
-      lower.includes('sevilla') ||
-      lower.includes('betis') ||
-      lower.includes('villarreal') ||
-      lower.includes('athletic')
-    ) {
-      rosterKey = 'spain';
-      country = 'Espanha';
-      league = 'La Liga';
-    } else if (
-      fav?.country === 'Inglaterra' ||
-      lower.includes('city') ||
-      lower.includes('arsenal') ||
-      lower.includes('liverpool') ||
-      lower.includes('chelsea') ||
-      lower.includes('united') ||
-      lower.includes('tottenham')
-    ) {
-      rosterKey = 'england';
-      country = 'Inglaterra';
-      league = 'Premier League';
-    } else if (fav?.country === 'Alemanha' || lower.includes('bayern') || lower.includes('dortmund') || lower.includes('leverkusen')) {
-      rosterKey = 'germany';
-      country = 'Alemanha';
-      league = 'Bundesliga';
-    } else if (fav?.country === 'Itália' || lower.includes('inter') || lower.includes('milan') || lower.includes('juventus') || lower.includes('napoli') || lower.includes('roma')) {
-      rosterKey = 'italy';
-      country = 'Itália';
-      league = 'Serie A';
-    } else if (fav?.country === 'Portugal' || lower.includes('sporting') || lower.includes('benfica') || lower.includes('porto')) {
-      rosterKey = 'portugal';
-      country = 'Portugal';
-      league = 'Primeira Liga';
-    }
-
+    const country = fav?.country || 'Internacional';
+    const league = fav?.league || 'Liga Principal';
     setTeamInfo({ country, league });
 
     const fetchLiveFixtures = async () => {
@@ -296,45 +102,38 @@ export const TeamDetailModal: React.FC<TeamDetailModalProps> = ({
         if (res.ok) {
           const data = await res.json();
           if (isMounted && data) {
-            if (data.pastMatches?.length || data.futureMatches?.length) {
-              setAllPastMatches(data.pastMatches || []);
-              setFutureMatches(data.futureMatches || []);
-              if (data.country) setTeamInfo((prev) => ({ ...prev, country: data.country }));
-              setIsLoading(false);
-              // Propagate to parent state to keep main page and all components 100% in sync
-              if (data.pastMatches?.length && onUpdateTeamMatches) {
-                const currentRaw = rawMatches;
-                const isIdentical =
-                  currentRaw &&
-                  Array.isArray(currentRaw) &&
-                  currentRaw.length === data.pastMatches.length &&
-                  currentRaw[0]?.id === data.pastMatches[0]?.id &&
-                  currentRaw[0]?.homeScore === data.pastMatches[0]?.homeScore &&
-                  currentRaw[0]?.awayScore === data.pastMatches[0]?.awayScore;
-
-                if (!isIdentical) {
-                  onUpdateTeamMatches(data.teamId || resolvedId, data.pastMatches, data.teamName || teamName);
-                }
-              }
-              return;
+            if (Array.isArray(data.pastMatches)) {
+              setAllPastMatches(data.pastMatches);
             }
+            if (Array.isArray(data.futureMatches)) {
+              setFutureMatches(data.futureMatches);
+            }
+            if (data.country) setTeamInfo((prev) => ({ ...prev, country: data.country }));
+            setIsLoading(false);
+
+            // Propagate to parent state to keep main page and all components 100% in sync
+            if (data.pastMatches?.length && onUpdateTeamMatches) {
+              const currentRaw = rawMatches;
+              const isIdentical =
+                currentRaw &&
+                Array.isArray(currentRaw) &&
+                currentRaw.length === data.pastMatches.length &&
+                currentRaw[0]?.id === data.pastMatches[0]?.id &&
+                currentRaw[0]?.homeScore === data.pastMatches[0]?.homeScore &&
+                currentRaw[0]?.awayScore === data.pastMatches[0]?.awayScore;
+
+              if (!isIdentical) {
+                onUpdateTeamMatches(data.teamId || resolvedId, data.pastMatches, data.teamName || teamName);
+              }
+            }
+            return;
           }
         }
       } catch (err) {
         console.warn(`[TeamDetailModal] Live fetch failed for ${resolvedId}:`, err);
       }
 
-      // Fallback if live fetch fails or no fixtures returned
       if (isMounted) {
-        if (!allPastMatches || allPastMatches.length === 0) {
-          const fallbackPast = generateFallbackTeamMatches(teamName, resolvedId);
-          const fallbackNext = generateFallbackFutureMatches(teamName, resolvedId, rosterKey);
-          setAllPastMatches(fallbackPast);
-          setFutureMatches(fallbackNext);
-          if (onUpdateTeamMatches) {
-            onUpdateTeamMatches(resolvedId, fallbackPast, teamName);
-          }
-        }
         setIsLoading(false);
       }
     };

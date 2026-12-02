@@ -5,11 +5,7 @@ import { supabaseAdmin, executeSupabaseWithRetry, fetchSharedFavorites, fetchUse
 import { USER_FAVORITE_CLUBS_DATA } from '../src/data/favoriteClubs';
 import { scrapeFotMobMatchesByDate } from './fotmobScraper';
 import { getBrasiliaTodayStr } from '../src/utils/dateUtils';
-import {
-  loadAutoBetState,
-  runDailyAutoBetting,
-  syncPendingBetsInBackground,
-} from './autoBetting';
+import { syncPendingBetsInBackground } from './betSyncService';
 
 // Types
 export interface NotificationSettings {
@@ -465,13 +461,7 @@ export async function checkMatchesAndBets() {
       }
     }
 
-    // 2.5 Run Daily Auto-Betting & Continuous GREEN/RED Settlement in Background
-    try {
-      await runDailyAutoBetting({ dateStr: todayStr });
-    } catch (autoErr) {
-      console.warn('[AutoBet Daemon] Error running daily auto-betting:', autoErr);
-    }
-
+    // 2.5 Continuous GREEN/RED Settlement for Manual Bets in Background
     try {
       const { settledBets } = await syncPendingBetsInBackground();
       if (settledBets.length > 0 && currentSettings.notifyBets) {
@@ -480,7 +470,7 @@ export async function checkMatchesAndBets() {
         }
       }
     } catch (syncErr) {
-      console.warn('[AutoBet Daemon] Error syncing pending bets:', syncErr);
+      console.warn('[Bet Sync Daemon] Error syncing pending bets:', syncErr);
     }
 
     // 3. Process Active Bets in Balanço
@@ -592,11 +582,10 @@ export async function handleBetResultNotification(bet: any) {
 
 // Start background interval (runs every 60 seconds)
 export function startNotificationDaemon() {
-  console.log('[Push Notifications & AutoBet] Background monitor initialized.');
+  console.log('[Push Notifications & Bet Sync] Background monitor initialized.');
   
   // Initial sync from Supabase
   loadFromSupabase().catch((err) => console.warn('Failed to load initially from Supabase:', err));
-  loadAutoBetState().catch((err) => console.warn('Failed to load AutoBet state from Supabase:', err));
 
   // Initial check after 10 seconds
   setTimeout(() => {

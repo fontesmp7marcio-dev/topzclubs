@@ -42,7 +42,7 @@ interface SimuladorBancaProps {
   };
 }
 
-const LOCAL_STORAGE_SIM_CONFIG = 'topzclubs_simulador_config_v2';
+const LOCAL_STORAGE_SIM_CONFIG = 'topzclubs_simulador_config_v3';
 
 const MONTH_NAMES = [
   'Janeiro',
@@ -67,13 +67,14 @@ export const SimuladorBanca: React.FC<SimuladorBancaProps> = React.memo(({
   // Configurações salvas no localStorage
   const [simInitialBankroll, setSimInitialBankroll] = useState<number>(() => {
     try {
+      localStorage.removeItem('topzclubs_simulador_config_v2');
       const saved = localStorage.getItem(LOCAL_STORAGE_SIM_CONFIG);
       if (saved) {
         const parsed = JSON.parse(saved);
-        if (typeof parsed.bankroll === 'number' && parsed.bankroll > 0) return parsed.bankroll;
+        if (typeof parsed.bankroll === 'number' && parsed.bankroll >= 0) return parsed.bankroll;
       }
     } catch {}
-    return 500.0; // Padrão solicitado: Banca 500
+    return 0;
   });
 
   const [fixedStakeAmount, setFixedStakeAmount] = useState<number>(() => {
@@ -81,10 +82,10 @@ export const SimuladorBanca: React.FC<SimuladorBancaProps> = React.memo(({
       const saved = localStorage.getItem(LOCAL_STORAGE_SIM_CONFIG);
       if (saved) {
         const parsed = JSON.parse(saved);
-        if (typeof parsed.fixedStake === 'number' && parsed.fixedStake > 0) return parsed.fixedStake;
+        if (typeof parsed.fixedStake === 'number' && parsed.fixedStake >= 0) return parsed.fixedStake;
       }
     } catch {}
-    return 50.0; // Padrão solicitado: Entrada 50
+    return 0;
   });
 
   const [simOdd, setSimOdd] = useState<number>(() => {
@@ -92,10 +93,10 @@ export const SimuladorBanca: React.FC<SimuladorBancaProps> = React.memo(({
       const saved = localStorage.getItem(LOCAL_STORAGE_SIM_CONFIG);
       if (saved) {
         const parsed = JSON.parse(saved);
-        if (typeof parsed.odd === 'number' && parsed.odd > 1.0) return parsed.odd;
+        if (typeof parsed.odd === 'number' && parsed.odd >= 1.0) return parsed.odd;
       }
     } catch {}
-    return 1.8; // Padrão solicitado: Odd 1.80
+    return 1.8;
   });
 
   // Filtro de mês: apenas meses ou todos
@@ -126,7 +127,7 @@ export const SimuladorBanca: React.FC<SimuladorBancaProps> = React.memo(({
         if (dateStr.length >= 7 && dateStr.includes('-')) {
           ym = dateStr.substring(0, 7);
         } else {
-          ym = '2026-09';
+          return;
         }
 
         if (!map.has(ym)) {
@@ -167,7 +168,7 @@ export const SimuladorBanca: React.FC<SimuladorBancaProps> = React.memo(({
 
   // Motor de cálculo do Simulador
   const simulationResult = useMemo(() => {
-    const stake = fixedStakeAmount > 0 ? fixedStakeAmount : 10;
+    const stake = fixedStakeAmount > 0 ? fixedStakeAmount : 0;
     const odd = simOdd > 1 ? simOdd : 1.05;
 
     let currentBank = simInitialBankroll;
@@ -241,7 +242,7 @@ export const SimuladorBanca: React.FC<SimuladorBancaProps> = React.memo(({
         if (ddPct > maxDrawdownPercent) maxDrawdownPercent = ddPct;
       }
 
-      const progressionPct = ((currentBank - simInitialBankroll) / simInitialBankroll) * 100;
+      const progressionPct = simInitialBankroll > 0 ? ((currentBank - simInitialBankroll) / simInitialBankroll) * 100 : 0;
 
       timeline.push({
         step: idx + 1,
@@ -467,10 +468,10 @@ export const SimuladorBanca: React.FC<SimuladorBancaProps> = React.memo(({
               </span>
               <input
                 type="number"
-                min="1"
+                min="0"
                 step="50"
                 value={simInitialBankroll}
-                onChange={(e) => setSimInitialBankroll(Math.max(1, parseFloat(e.target.value) || 0))}
+                onChange={(e) => setSimInitialBankroll(Math.max(0, parseFloat(e.target.value) || 0))}
                 className="w-full bg-[#1c1c22] border border-[#2a2a34] focus:border-indigo-500 text-white font-black text-sm pl-9 pr-3 py-2.5 rounded-xl outline-none transition-all"
               />
             </div>
@@ -500,7 +501,7 @@ export const SimuladorBanca: React.FC<SimuladorBancaProps> = React.memo(({
                 🎯 Entrada por Jogo
               </label>
               <span className="text-[10px] text-zinc-400 font-bold">
-                {((fixedStakeAmount / simInitialBankroll) * 100).toFixed(0)}% da banca
+                {simInitialBankroll > 0 ? ((fixedStakeAmount / simInitialBankroll) * 100).toFixed(0) : '0'}% da banca
               </span>
             </div>
 
@@ -510,10 +511,10 @@ export const SimuladorBanca: React.FC<SimuladorBancaProps> = React.memo(({
               </span>
               <input
                 type="number"
-                min="1"
+                min="0"
                 step="10"
                 value={fixedStakeAmount}
-                onChange={(e) => setFixedStakeAmount(Math.max(1, parseFloat(e.target.value) || 0))}
+                onChange={(e) => setFixedStakeAmount(Math.max(0, parseFloat(e.target.value) || 0))}
                 className="w-full bg-[#1c1c22] border border-[#2a2a34] focus:border-indigo-500 text-white font-black text-sm pl-9 pr-3 py-2.5 rounded-xl outline-none transition-all"
               />
             </div>
@@ -799,9 +800,17 @@ export const SimuladorBanca: React.FC<SimuladorBancaProps> = React.memo(({
 
         {/* Explicação Didática */}
         <div className="p-3 sm:p-3.5 bg-[#1a1a24] rounded-xl border border-[#2e2e3c] text-[11px] sm:text-xs text-zinc-300 leading-relaxed">
-          <strong className="text-[#ccff00]">💡 Impacto da Odd nos seus ganhos:</strong> Com entrada de <strong className="text-white">R$ 50</strong> e <strong className="text-white">22 vitórias</strong>:
-          na Odd <strong className="text-white">1,70</strong> o lucro final fica em <strong className="text-emerald-400">R$ 70,00</strong>.
-          Já na Odd <strong className="text-white">1,80</strong> o lucro salta para <strong className="text-emerald-400">R$ 180,00</strong> (+R$ 110,00 a mais de rentabilidade com os mesmos acertos!).
+          {simulationResult.totalSimulatedBets === 0 ? (
+            <>
+              <strong className="text-[#ccff00]">💡 Simulador pronto para uso:</strong> Registre suas apostas manuais no Balanço Financeiro e defina sua banca inicial, entrada e odd para acompanhar as projeções em tempo real.
+            </>
+          ) : (
+            <>
+              <strong className="text-[#ccff00]">💡 Impacto da Odd nos seus ganhos:</strong> Com entrada de <strong className="text-white">R$ {fixedStakeAmount.toFixed(2)}</strong> e <strong className="text-white">{simulationResult.wonCount} vitórias</strong>:
+              na Odd <strong className="text-white">1,70</strong> o resultado líquido seria <strong className="text-emerald-400">R$ {(simulationResult.wonCount * fixedStakeAmount * 0.7 - simulationResult.lostCount * fixedStakeAmount).toFixed(2)}</strong>.
+              Já na Odd <strong className="text-white">1,80</strong> o resultado passa para <strong className="text-emerald-400">R$ {(simulationResult.wonCount * fixedStakeAmount * 0.8 - simulationResult.lostCount * fixedStakeAmount).toFixed(2)}</strong>.
+            </>
+          )}
         </div>
       </div>
 
@@ -873,7 +882,7 @@ export const SimuladorBanca: React.FC<SimuladorBancaProps> = React.memo(({
             </div>
           </div>
           <div className="pt-1.5 text-[10px] sm:text-[11px] font-bold text-zinc-400 truncate">
-            {(simulationResult.finalBankroll / simInitialBankroll).toFixed(2)}x do capital
+            {simInitialBankroll > 0 ? (simulationResult.finalBankroll / simInitialBankroll).toFixed(2) : '0.00'}x do capital
           </div>
         </div>
 
