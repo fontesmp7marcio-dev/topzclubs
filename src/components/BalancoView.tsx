@@ -464,7 +464,12 @@ const BetCardRow = React.memo<BetCardRowProps>(({
                 const marketText = leg.marketLabel || (leg.market ? getMarketLabel(leg.market) : null);
                 const isLegLiveNow = isLegLive(leg, teamRawMatches) || official.isLive;
                 const legNormDate = normalizeBetDate(leg.date);
-                const rawLegTime = leg.time || '16:00';
+                const rawLegTime =
+                  resolvedStatus === 'postponed'
+                    ? 'Adiado'
+                    : resolvedStatus === 'cancelled'
+                    ? 'Cancelado'
+                    : leg.time || '16:00';
                 const displayLegTime =
                   legNormDate && normalizedBetDate && legNormDate !== normalizedBetDate
                     ? `${legNormDate.slice(8, 10)}/${legNormDate.slice(5, 7)} • ${rawLegTime}`
@@ -624,20 +629,42 @@ export const BalancoView: React.FC<BalancoViewProps> = React.memo(({
     return () => window.removeEventListener('click', handleClickOutside);
   }, []);
 
-  // Filtered bets (Strictly deduplicated to ensure each ticket and team appears only once)
+  // Filtered bets (Strictly deduplicated to ensure each ticket and match set appears only once)
   const filteredBets = useMemo(() => {
+    const prioritized = [...bets].sort((a, b) => {
+      const aNorm = normalizeBetDate(a?.date);
+      const bNorm = normalizeBetDate(b?.date);
+      const aOk = !Array.isArray(a?.legs) || a.legs.length === 0 || a.legs.every((l) => !normalizeBetDate(l.date) || normalizeBetDate(l.date) === aNorm) ? 1 : 0;
+      const bOk = !Array.isArray(b?.legs) || b.legs.length === 0 || b.legs.every((l) => !normalizeBetDate(l.date) || normalizeBetDate(l.date) === bNorm) ? 1 : 0;
+      return bOk - aOk;
+    });
+
     const seenIds = new Set<string>();
     const seenKeys = new Set<string>();
+    const seenLegSignatures = new Set<string>();
 
-    return bets.filter((b) => {
+    return prioritized.filter((b) => {
       if (!b || !b.id || seenIds.has(b.id)) return false;
       seenIds.add(b.id);
 
+      if (Array.isArray(b.legs) && b.legs.length > 0) {
+        const ids = b.legs
+          .map((l) => String(l.matchId || l.id || '').trim())
+          .filter((id) => /^\d+$/.test(id));
+        if (ids.length === b.legs.length && ids.length > 0) {
+          const legSig = ids.sort().join('|');
+          if (seenLegSignatures.has(legSig)) return false;
+          seenLegSignatures.add(legSig);
+        }
+      }
+
       const normDate = normalizeBetDate(b.date);
       const titleNorm = (b.title || '').toLowerCase().trim();
-      const compositeKey = `${normDate}_${titleNorm}`;
-      if (compositeKey && seenKeys.has(compositeKey)) return false;
-      if (compositeKey) seenKeys.add(compositeKey);
+      if (titleNorm) {
+        const compositeKey = `${normDate}_${titleNorm}`;
+        if (seenKeys.has(compositeKey)) return false;
+        seenKeys.add(compositeKey);
+      }
 
       // Search
       const q = searchQuery.toLowerCase().trim();

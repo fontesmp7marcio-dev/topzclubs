@@ -342,6 +342,8 @@ export const StandingsTable: React.FC<StandingsTableProps> = React.memo(({
                     const score2 = hasScores ? m.score!.ft![1] : '-';
                     const isFinished = m.status === 'finished';
                     const isLive = m.status === 'live';
+                    const isPostponed = m.status === 'postponed';
+                    const isCancelled = m.status === 'cancelled';
 
                     return (
                       <div
@@ -357,6 +359,14 @@ export const StandingsTable: React.FC<StandingsTableProps> = React.memo(({
                           ) : isFinished ? (
                             <span className="text-[11px] font-bold text-zinc-400">
                               Encerrado
+                            </span>
+                          ) : isCancelled ? (
+                            <span className="text-[11px] font-bold text-rose-400">
+                              Cancelado
+                            </span>
+                          ) : isPostponed ? (
+                            <span className="text-[11px] font-bold text-amber-400">
+                              Adiado
                             </span>
                           ) : (
                             <span className="text-[11px] font-bold text-emerald-400">

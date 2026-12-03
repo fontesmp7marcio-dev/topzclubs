@@ -59,8 +59,8 @@ export const CalendarPickerModal: React.FC<CalendarPickerModalProps> = ({
     }
   };
 
-  const daysInMonth = new Date(currentYear, currentMonth + 1, 0).getDate();
-  const firstDayOfWeek = new Date(currentYear, currentMonth, 1).getDay();
+  const daysInMonth = new Date(Date.UTC(currentYear, currentMonth + 1, 0, 12, 0, 0)).getUTCDate();
+  const firstDayOfWeek = new Date(Date.UTC(currentYear, currentMonth, 1, 12, 0, 0)).getUTCDay();
 
   const days = Array.from({ length: daysInMonth }, (_, i) => i + 1);
   const blanks = Array.from({ length: firstDayOfWeek }, (_, i) => i);

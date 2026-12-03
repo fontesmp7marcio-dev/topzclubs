@@ -46,7 +46,14 @@ import {
   getOrComputeTeamEmojis,
 } from '../utils/competitionFilter';
 import { getTeamId } from '../utils/teamCrests';
-import { getBrasiliaTodayStr } from '../utils/dateUtils';
+import { getBrasiliaTodayStr, normalizeDateStr } from '../utils/dateUtils';
+
+function areDatesSameDay(d1?: string, d2?: string): boolean {
+  const n1 = normalizeDateStr(d1);
+  const n2 = normalizeDateStr(d2);
+  if (!n1 || !n2) return false;
+  return n1 === n2;
+}
 
 interface BetModalProps {
   isOpen: boolean;
@@ -229,6 +236,10 @@ const MatchSelectionRow = React.memo<MatchSelectionRowProps>(({
           <span className="text-[10px] font-black text-emerald-400 bg-emerald-950/80 px-2 py-0.5 rounded border border-emerald-700 flex items-center gap-1 animate-pulse shrink-0">
             <span>{official.scoreText || '0 - 0'}</span>
             <span className="text-[9px] text-emerald-300 font-bold">• AO VIVO</span>
+          </span>
+        ) : official.isCancelled || m.status === 'cancelled' ? (
+          <span className="text-[10px] font-bold text-rose-400 bg-rose-950/40 px-2 py-0.5 rounded border border-rose-800/50 shrink-0">
+            Cancelado
           </span>
         ) : official.isPostponed || m.status === 'postponed' ? (
           <span className="text-[10px] font-bold text-amber-400 bg-amber-950/40 px-2 py-0.5 rounded border border-amber-800/50 shrink-0">
@@ -450,18 +461,35 @@ export const BetModal: React.FC<BetModalProps> = ({
     };
   }, [isOpen]);
 
-  // Pool matches from dayMatches and main page dateMatches for the current date
+  // Pool matches strictly matching the currently selected ticket date
   const allAvailableMatches = useMemo(() => {
-    const list: Match[] = [...dayMatches];
-    if (dateMatches && dateMatches.length > 0) {
-      dateMatches.forEach((dm) => {
-        if (!list.some((m) => String(m.id) === String(dm.id))) {
-          list.push(dm);
-        }
-      });
+    const targetDate = normalizeDateStr(date);
+    if (!targetDate) return [];
+
+    const list: Match[] = [];
+    const seenIds = new Set<string>();
+    const seenFixtures = new Set<string>();
+
+    const appendIfMatchesDate = (rawMatch: Match) => {
+      if (!rawMatch) return;
+      const mDate = normalizeDateStr(rawMatch.date);
+      if (!mDate || mDate !== targetDate) return;
+
+      const idStr = String(rawMatch.id);
+      const fixtureKey = `${targetDate}_${[normalizeTeamName(rawMatch.team1), normalizeTeamName(rawMatch.team2)].sort().join('___')}`;
+      if (seenIds.has(idStr) || seenFixtures.has(fixtureKey)) return;
+
+      seenIds.add(idStr);
+      seenFixtures.add(fixtureKey);
+      list.push(rawMatch.date === mDate ? rawMatch : { ...rawMatch, date: mDate });
+    };
+
+    dayMatches.forEach(appendIfMatchesDate);
+    if (dateMatches && dateMatches.length > 0 && areDatesSameDay(selectedDate, targetDate)) {
+      dateMatches.forEach(appendIfMatchesDate);
     }
     return list;
-  }, [dayMatches, dateMatches]);
+  }, [dayMatches, dateMatches, date, selectedDate]);
 
   // Combined raw matches: parent prop + internal raw matches loaded dynamically
   const combinedRawMatches = React.useMemo(() => {
@@ -613,30 +641,40 @@ export const BetModal: React.FC<BetModalProps> = ({
     });
   }, [status]);
 
-  // Fetch matches whenever date changes (reusing dateMatches from props if already available)
+  // Fetch matches whenever date changes (reusing dateMatches from props ONLY when it matches the exact same date)
   useEffect(() => {
-    if (!isOpen || !date) return;
+    const targetDate = normalizeDateStr(date);
+    if (!isOpen || !targetDate || !/^\d{4}-\d{2}-\d{2}$/.test(targetDate)) return;
 
-    if (dateMatches && dateMatches.length > 0 && selectedDate === date) {
-      const clean = dateMatches.filter(
-        (m: any) => !isFemaleOrWomensMatch(m.leagueName, m.team1, m.team2)
-      );
+    if (dateMatches && dateMatches.length > 0 && areDatesSameDay(selectedDate, targetDate)) {
+      const clean = dateMatches
+        .filter(
+          (m: any) =>
+            !isFemaleOrWomensMatch(m.leagueName, m.team1, m.team2) &&
+            (!m.date || areDatesSameDay(m.date, targetDate))
+        )
+        .map((m: any) => ({ ...m, date: normalizeDateStr(m.date) || targetDate }));
       setDayMatches(clean);
       setIsMatchesLoading(false);
       return;
     }
 
     let isCancelled = false;
+    setDayMatches([]);
     setIsMatchesLoading(true);
 
-    fetch(`/api/fotmob/matches-by-date?date=${date}`)
+    fetch(`/api/fotmob/matches-by-date?date=${encodeURIComponent(targetDate)}`)
       .then((res) => res.json())
       .then((data) => {
         if (isCancelled) return;
         if (data && Array.isArray(data.matches)) {
-          const clean = data.matches.filter(
-            (m: any) => !isFemaleOrWomensMatch(m.leagueName, m.team1, m.team2)
-          );
+          const clean = data.matches
+            .filter(
+              (m: any) =>
+                !isFemaleOrWomensMatch(m.leagueName, m.team1, m.team2) &&
+                (!m.date || areDatesSameDay(m.date, targetDate))
+            )
+            .map((m: any) => ({ ...m, date: normalizeDateStr(m.date) || targetDate }));
           setDayMatches(clean);
         } else {
           setDayMatches([]);
@@ -856,23 +894,7 @@ export const BetModal: React.FC<BetModalProps> = ({
     });
   }, [allAvailableMatches, findFavoriteClub, getTeamEmojis, userFavorites, supabaseFavorites, mandoFilter]);
 
-  // Helper para normalizar e comparar datas (YYYY-MM-DD e DD/MM/YYYY)
-  const areDatesSameDay = useCallback((d1?: string, d2?: string): boolean => {
-    if (!d1 || !d2) return false;
-    const normalize = (str: string) => {
-      const s = str.trim();
-      if (s.includes('/')) {
-        const parts = s.split('/');
-        if (parts.length === 3) {
-          const [d, m, y] = parts;
-          const yr = y.length === 2 ? `20${y}` : y;
-          return `${yr}-${m.padStart(2, '0')}-${d.padStart(2, '0')}`;
-        }
-      }
-      return s;
-    };
-    return normalize(d1) === normalize(d2);
-  }, []);
+  // Date comparisons use module-level areDatesSameDay(d1, d2) via normalizeDateStr
 
   // Identifica partidas e times já incluídos em outros bilhetes existentes NA MESMA DATA
   // Regra do usuário: Não repetir o time no mesmo dia. Se o time joga amanhã ou depois, ele fica disponível normalmente!
@@ -887,13 +909,15 @@ export const BetModal: React.FC<BetModalProps> = ({
       // Verifica se o bilhete é exatamente para a mesma data selecionada
       const isBetOnCurrentDate = areDatesSameDay(b.date, date);
 
-      // Coleta IDs e times das seleções (legs) de outros bilhetes que pertencem a esta mesma data
+      // Coleta IDs de partidas já usadas em QUALQUER outro bilhete (evita duplicar o mesmo jogo em datas diferentes)
+      // e coleta times já usados especificamente NA MESMA DATA selecionada
       if (Array.isArray(b.legs)) {
         b.legs.forEach((leg) => {
+          if (leg.matchId) usedMatchIds.add(String(leg.matchId));
+          if (leg.id) usedMatchIds.add(String(leg.id));
+
           const legDate = leg.date || b.date;
           if (areDatesSameDay(legDate, date)) {
-            if (leg.matchId) usedMatchIds.add(String(leg.matchId));
-            if (leg.id) usedMatchIds.add(String(leg.id));
             if (leg.team1) usedTeams.add(normalizeTeamName(leg.team1));
             if (leg.team2) usedTeams.add(normalizeTeamName(leg.team2));
           }
@@ -914,7 +938,7 @@ export const BetModal: React.FC<BetModalProps> = ({
     });
 
     return { usedMatchIds, usedTeams };
-  }, [existingBets, initialBet, date, areDatesSameDay]);
+  }, [existingBets, initialBet, date]);
 
   // Helper para verificar se a partida (ou seus times) já foi utilizada em outro bilhete na mesma data
   const isMatchAlreadyUsedInOtherBet = React.useCallback(
@@ -1109,7 +1133,7 @@ export const BetModal: React.FC<BetModalProps> = ({
             matchTitle: `${m.team1} x ${m.team2}`,
             team1: m.team1,
             team2: m.team2,
-            date: m.date || date,
+            date: normalizeDateStr(m.date) || normalizeDateStr(date) || date,
             market: defaultMarket,
             marketLabel: meta.marketLabel,
             line: meta.line,
@@ -1151,10 +1175,28 @@ export const BetModal: React.FC<BetModalProps> = ({
       return;
     }
 
+    const normalizedTicketDate = normalizeDateStr(date) || date;
+    if (!isEditing && legs.some((l) => l.date && !areDatesSameDay(l.date, normalizedTicketDate))) {
+      setFormError('Existem seleções pertencentes a outra data. Selecione apenas jogos programados para a data do bilhete.');
+      return;
+    }
+
+    if (
+      !isEditing &&
+      legs.some(
+        (l) =>
+          (l.matchId && usedInOtherBets.usedMatchIds.has(String(l.matchId))) ||
+          (l.id && usedInOtherBets.usedMatchIds.has(String(l.id)))
+      )
+    ) {
+      setFormError('Uma ou mais partidas selecionadas já pertencem a outro bilhete salvo.');
+      return;
+    }
+
     setFormError(null);
     const betItem: BetItem = {
       id: initialBet?.id || `bet-${Date.now()}-${Math.random().toString(36).substr(2, 9)}`,
-      date,
+      date: normalizedTicketDate,
       bookmaker,
       title: finalTitle,
       odd: parsedOdd,
@@ -1245,7 +1287,18 @@ export const BetModal: React.FC<BetModalProps> = ({
                 id="input-bet-date"
                 type="date"
                 value={date}
-                onChange={(e) => setDate(e.target.value)}
+                onChange={(e) => {
+                  const newDate = e.target.value;
+                  if (!isEditing && newDate && newDate !== date && /^\d{4}-\d{2}-\d{2}$/.test(newDate)) {
+                    setSelectedMatchIds([]);
+                    setLegs([]);
+                    setTitle('');
+                    setFormat('Simples');
+                    setStatus('Pendente');
+                    setFormError(null);
+                  }
+                  setDate(newDate);
+                }}
                 required
                 className="w-full bg-[#18181c] border border-[#2c2c34] focus:border-emerald-500 rounded-xl px-3.5 py-2 text-xs text-white outline-none transition-all font-medium"
               />

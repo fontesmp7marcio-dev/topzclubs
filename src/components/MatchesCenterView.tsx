@@ -17,6 +17,7 @@ import {
   formatBrasiliaDateLabel,
   formatBrasiliaDateHeader,
   formatBrasiliaRowDate,
+  normalizeDateStr,
 } from '../utils/dateUtils';
 
 function parseTimeToMinutes(timeStr?: string): number {
@@ -156,13 +157,16 @@ const MatchRow = React.memo<MatchRowProps>(({
   onToggleFavorite,
   onOpenAiAnalysis,
 }) => {
-  const isLive = match.status === 'live' || (!!match.liveMinute && match.status !== 'finished' && match.status !== 'postponed');
   const isFinished = match.status === 'finished';
   const isPostponed = match.status === 'postponed';
+  const isCancelled = match.status === 'cancelled';
+  const isLive =
+    match.status === 'live' ||
+    (!!match.liveMinute && !isFinished && !isPostponed && !isCancelled);
 
   const cardBgClass = isLive
     ? 'bg-[#12241b] hover:bg-[#182c22] border-l-2 border-l-emerald-400'
-    : isPostponed
+    : isPostponed || isCancelled
     ? 'bg-[#1a1714] hover:bg-[#221e1a] border-l-2 border-l-amber-500/50'
     : isFinished
     ? 'bg-[#141414] hover:bg-[#1a1a1a]'
@@ -212,6 +216,15 @@ const MatchRow = React.memo<MatchRowProps>(({
               </span>
               <span className="inline-block px-1 py-0.2 rounded text-[8px] font-bold text-zinc-300 bg-[#282828] border border-[#383838] mt-0.5">
                 FT
+              </span>
+            </>
+          ) : isCancelled ? (
+            <>
+              <span className="text-[10px] font-bold text-rose-400 tracking-tight">
+                CANCELADO
+              </span>
+              <span className="inline-block px-1 py-0.2 rounded text-[8px] font-bold text-rose-300/80 bg-rose-950/40 border border-rose-800/40 mt-0.5">
+                CANC
               </span>
             </>
           ) : isPostponed ? (
@@ -484,6 +497,18 @@ const MatchRow = React.memo<MatchRowProps>(({
                 {rowDateStr}
               </span>
             </>
+          ) : isCancelled ? (
+            <>
+              <span className="text-xs font-bold text-rose-400 tracking-tight">
+                CANCELADO
+              </span>
+              <span className="inline-block px-1.5 py-0.2 rounded text-[9px] font-bold text-rose-300/80 bg-rose-950/40 border border-rose-800/40 mt-0.5">
+                CANC
+              </span>
+              <span className="text-[10px] text-zinc-500 mt-0.5">
+                {rowDateStr}
+              </span>
+            </>
           ) : isPostponed ? (
             <>
               <span className="text-xs font-bold text-amber-400 tracking-tight">
@@ -629,10 +654,11 @@ export const MatchesCenterView: React.FC<MatchesCenterViewProps> = React.memo(({
 
   // Filter matches for the selected date featuring favorite clubs strictly
   const finalMatches = useMemo(() => {
+    const normalizedSelectedDate = normalizeDateStr(selectedDate) || selectedDate;
     // 1. Filter out female matches and filter strictly by selected date
     const onDate = matches.filter((m) => {
       if (isFemaleOrWomensMatch(m.leagueName, m.team1, m.team2)) return false;
-      if (m.date) return m.date === selectedDate;
+      if (m.date) return normalizeDateStr(m.date) === normalizedSelectedDate;
       return true;
     });
 
@@ -648,7 +674,7 @@ export const MatchesCenterView: React.FC<MatchesCenterViewProps> = React.memo(({
       const t1 = normalizeTeamName(m.team1);
       const t2 = normalizeTeamName(m.team2);
       const fixtureKey = [t1, t2].sort().join('___');
-      const uniqueKey = `${m.date || selectedDate}___${fixtureKey}`;
+      const uniqueKey = `${normalizeDateStr(m.date) || normalizedSelectedDate}___${fixtureKey}`;
 
       if (!seenMatchKeys.has(uniqueKey)) {
         seenMatchKeys.add(uniqueKey);
@@ -828,14 +854,18 @@ export const MatchesCenterView: React.FC<MatchesCenterViewProps> = React.memo(({
                   <span>Restaurar Filtros</span>
                 </button>
               )}
-              {onSelectDate && (
-                <button
-                  onClick={() => onSelectDate('2026-09-03')}
-                  className="px-3 py-1 rounded-lg bg-emerald-500/10 hover:bg-emerald-500/20 text-emerald-400 text-xs font-semibold transition-colors cursor-pointer"
-                >
-                  Ir para Hoje (03/09)
-                </button>
-              )}
+              {onSelectDate && (() => {
+                const brasiliaToday = getBrasiliaTodayStr();
+                const ddmm = `${brasiliaToday.slice(8, 10)}/${brasiliaToday.slice(5, 7)}`;
+                return (
+                  <button
+                    onClick={() => onSelectDate(brasiliaToday)}
+                    className="px-3 py-1 rounded-lg bg-emerald-500/10 hover:bg-emerald-500/20 text-emerald-400 text-xs font-semibold transition-colors cursor-pointer"
+                  >
+                    Ir para Hoje ({ddmm})
+                  </button>
+                );
+              })()}
             </div>
           </div>
         )}

@@ -2,6 +2,47 @@
 // Crawls official Opta & FotMob data directly from https://www.fotmob.com/pt-BR
 
 import crypto from 'crypto';
+import { formatUtcToBrasiliaDateTime, getBrasiliaTodayStr, normalizeDateStr } from '../src/utils/dateUtils';
+
+export function extractFotMobStatus(
+  st: any
+): 'scheduled' | 'live' | 'finished' | 'postponed' | 'cancelled' {
+  const shortReason = String(st?.reason?.short || '').toLowerCase().trim();
+  const shortKey = String(st?.reason?.shortKey || '').toLowerCase().trim();
+  const longKey = String(st?.reason?.longKey || '').toLowerCase().trim();
+
+  // IMPORTANT: Check postponed BEFORE st.cancelled because FotMob sets cancelled=true for PP (Postponed) games
+  if (
+    ['pp', 'postp', 'adia', 'adiado', 'susp', 'delayed', 'int'].includes(shortReason) ||
+    shortKey.includes('postponed') ||
+    longKey.includes('postponed') ||
+    shortKey.includes('suspended') ||
+    longKey.includes('suspended')
+  ) {
+    return 'postponed';
+  }
+
+  if (
+    st?.cancelled ||
+    ['canc', 'can', 'aband', 'wo', 'awd'].includes(shortReason) ||
+    shortKey.includes('cancel') ||
+    longKey.includes('cancel') ||
+    shortKey.includes('abandon') ||
+    longKey.includes('abandon')
+  ) {
+    return 'cancelled';
+  }
+
+  if (st?.finished || ['ft', 'pen', 'aet'].includes(shortReason)) {
+    return 'finished';
+  }
+
+  if (st?.started && !st?.finished) {
+    return 'live';
+  }
+
+  return 'scheduled';
+}
 
 function isNonMaleProMatch(leagueName?: string, team1?: string, team2?: string): boolean {
   const hasFemaleOrYouthOrFriendlyLeague = (str?: string): boolean => {
@@ -207,7 +248,7 @@ export interface FotMobLeagueResult {
     team1Id?: number;
     team2Id?: number;
     score: { ft?: [number, number]; ht?: [number, number] } | null;
-    status: 'finished' | 'live' | 'scheduled' | 'postponed' | 'halftime';
+    status: 'finished' | 'live' | 'scheduled' | 'postponed' | 'cancelled' | 'halftime';
     liveMinute?: string;
     fotmobPageUrl?: string;
     stadium?: string;
@@ -550,17 +591,8 @@ export async function scrapeFotMobLeague(leagueId: number, slug: string, forceRe
       }
 
       const matches = rawMatches.map((m: any, idx: number) => {
-        let status: 'finished' | 'live' | 'scheduled' | 'postponed' | 'cancelled' | 'halftime' = 'scheduled';
-        const shortReason = String(m.status?.reason?.short || '').toLowerCase();
-        if (m.status?.cancelled || shortReason === 'canc' || shortReason === 'can' || shortReason === 'aband') {
-          status = 'cancelled';
-        } else if (shortReason === 'postp' || shortReason === 'adia' || shortReason === 'susp') {
-          status = 'postponed';
-        } else if (m.status?.finished || shortReason === 'ft' || shortReason === 'pen' || shortReason === 'aet') {
-          status = 'finished';
-        } else if (m.status?.started && !m.status?.finished) {
-          status = 'live';
-        }
+        const status: 'finished' | 'live' | 'scheduled' | 'postponed' | 'cancelled' | 'halftime' =
+          extractFotMobStatus(m.status);
 
         let score: { ft?: [number, number]; ht?: [number, number] } | null = null;
         if (status !== 'scheduled' && status !== 'cancelled' && status !== 'postponed') {
@@ -575,8 +607,9 @@ export async function scrapeFotMobLeague(leagueId: number, slug: string, forceRe
         }
 
         const utcTime = m.status?.utcTime || '';
-        const date = utcTime ? utcTime.split('T')[0] : '2026';
-        const time = utcTime ? utcTime.split('T')[1]?.slice(0, 5) : '16:00';
+        const brDateTime = formatUtcToBrasiliaDateTime(utcTime);
+        const date = brDateTime?.date || (utcTime ? utcTime.split('T')[0] : '2026');
+        const time = brDateTime?.time || (utcTime ? utcTime.split('T')[1]?.slice(0, 5) : '16:00');
 
         const roundNum = m.round || m.roundName || Math.floor(idx / 10) + 1;
 
@@ -901,25 +934,18 @@ function parseFixturesPayload(teamData: any, teamId: number, teamNameHint?: stri
     for (const f of rawFixtures) {
       if (!f) continue;
 
-      const shortReason = String(f.status?.reason?.short || '').toLowerCase().trim();
-      const isCancelledOrPostponed =
-        Boolean(f.status?.cancelled) ||
-        ['canc', 'can', 'aband', 'postp', 'adia', 'susp', 'wo', 'awd'].includes(shortReason);
-      if (isCancelledOrPostponed) continue;
+      const parsedStatus = extractFotMobStatus(f.status);
+      if (parsedStatus === 'cancelled' || parsedStatus === 'postponed') continue;
 
-      const isFinished = Boolean(f.status?.finished);
-      const isStarted = Boolean(f.status?.started);
+      const isFinished = parsedStatus === 'finished' || Boolean(f.status?.finished);
+      const isStarted = parsedStatus === 'live' || Boolean(f.status?.started);
       const utcTime = f.status?.utcTime;
-      const utcTs = utcTime ? Date.parse(utcTime) : NaN;
-      if (Number.isNaN(utcTs)) continue;
+      const brDateTime = formatUtcToBrasiliaDateTime(utcTime);
+      if (!brDateTime) continue;
 
-      const dt = new Date(utcTs);
-      const date = dt.toLocaleDateString('pt-BR', { timeZone: 'America/Sao_Paulo' });
-      const time = dt.toLocaleTimeString('pt-BR', {
-        hour: '2-digit',
-        minute: '2-digit',
-        timeZone: 'America/Sao_Paulo',
-      });
+      const utcTs = brDateTime.timestampMs;
+      const date = brDateTime.date.split('-').reverse().join('/');
+      const time = brDateTime.time;
 
       const homeTeam = f.home?.name || teamName;
       const homeId = f.home?.id ? Number(f.home.id) : undefined;
@@ -1191,22 +1217,23 @@ export async function scrapeFotMobTodayMatches() {
   }
 }
 
-export async function scrapeFotMobMatchesByDate(dateStr: string): Promise<any[]> {
-  const cleanDate = dateStr.replace(/-/g, ''); // YYYYMMDD
+export async function scrapeFotMobMatchesByDate(dateStr: string, forceRefresh = false): Promise<any[]> {
+  const isoDate = normalizeDateStr(dateStr) || getBrasiliaTodayStr();
+  const cleanDate = isoDate.replace(/-/g, ''); // YYYYMMDD
   const cacheKey = `fotmob:matches-by-date:${cleanDate}`;
   const cached = memoryCache.get(cacheKey);
-  const todayClean = new Intl.DateTimeFormat('en-CA', { timeZone: 'America/Sao_Paulo' }).format(new Date()).replace(/-/g, '');
-  const isPastDate = cleanDate < todayClean;
+  const todayIso = getBrasiliaTodayStr();
+  const isPastDate = isoDate < todayIso;
   const hasUnsettledCached =
     Array.isArray(cached?.data) &&
-    cached.data.some((m: any) => m.status === 'live' || m.status === 'scheduled');
+    cached.data.some((m: any) => m.status === 'live' || m.status === 'scheduled' || m.status === 'postponed');
   const cacheTTL = isPastDate && !hasUnsettledCached ? 12 * 60 * 60 * 1000 : 2.5 * 60 * 1000;
-  if (cached && Date.now() - cached.timestamp < cacheTTL) {
+  if (!forceRefresh && cached && Date.now() - cached.timestamp < cacheTTL) {
     return cached.data;
   }
 
-  // Deduplicate concurrent in-flight requests for the same date
-  if (inFlightRequests.has(cacheKey)) {
+  // Deduplicate concurrent in-flight requests for the same date (bypassed when forceRefresh is true)
+  if (!forceRefresh && inFlightRequests.has(cacheKey)) {
     return inFlightRequests.get(cacheKey)!;
   }
 
@@ -1226,6 +1253,7 @@ export async function scrapeFotMobMatchesByDate(dateStr: string): Promise<any[]>
       
       const mappedMatches: any[] = [];
       const seenMatchIds = new Set<string>();
+      const seenFixtureKeys = new Set<string>();
       for (const l of leagues) {
         let leagueName = l.name || 'Liga';
         const ccode = l.ccode || 'INT';
@@ -1245,31 +1273,8 @@ export async function scrapeFotMobMatchesByDate(dateStr: string): Promise<any[]>
           if (matchIdStr && seenMatchIds.has(matchIdStr)) {
             continue;
           }
-          let status: 'scheduled' | 'live' | 'finished' | 'postponed' | 'cancelled' = 'scheduled';
-          const shortReason = String(m.status?.reason?.short || '').toLowerCase();
-          if (
-            m.status?.cancelled ||
-            shortReason === 'canc' ||
-            shortReason === 'can' ||
-            shortReason === 'aband'
-          ) {
-            status = 'cancelled';
-          } else if (
-            shortReason === 'postp' ||
-            shortReason === 'adia' ||
-            shortReason === 'susp'
-          ) {
-            status = 'postponed';
-          } else if (
-            m.status?.finished ||
-            shortReason === 'ft' ||
-            shortReason === 'pen' ||
-            shortReason === 'aet'
-          ) {
-            status = 'finished';
-          } else if (m.status?.started && !m.status?.finished) {
-            status = 'live';
-          }
+
+          const status = extractFotMobStatus(m.status);
 
           let score = null;
           if (status !== 'scheduled' && status !== 'cancelled' && status !== 'postponed') {
@@ -1292,14 +1297,17 @@ export async function scrapeFotMobMatchesByDate(dateStr: string): Promise<any[]>
             }
           }
 
-          // Extract time from UTC or match local time
-          let time = '16:00';
-          if (m.status?.utcTime) {
-            const dt = new Date(m.status.utcTime);
-            time = dt.toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit', timeZone: 'America/Sao_Paulo' });
-          } else if (m.time) {
-            const parts = m.time.split(' ');
-            time = parts.length > 1 ? parts[1] : m.time;
+          // Convert official utcTime strictly to America/Sao_Paulo (GMT-3)
+          const brDateTime = formatUtcToBrasiliaDateTime(m.status?.utcTime);
+          if (brDateTime?.date && brDateTime.date !== isoDate) {
+            // Strictly exclude matches whose real Brasília date differs from the queried date
+            continue;
+          }
+
+          let time = brDateTime?.time || '16:00';
+          if (!brDateTime && m.time) {
+            const parts = String(m.time).split(' ');
+            time = parts.length > 1 ? parts[1] : String(m.time);
           }
 
           const team1Name = m.home?.longName || m.home?.name || 'Time Mandante';
@@ -1308,13 +1316,20 @@ export async function scrapeFotMobMatchesByDate(dateStr: string): Promise<any[]>
           if (isNonMaleProMatch(leagueName, team1Name, team2Name)) {
             continue;
           }
+
+          const normPairKey = `${isoDate}|${[normalizeMatchTeamName(team1Name), normalizeMatchTeamName(team2Name)].sort().join('|')}`;
+          if (seenFixtureKeys.has(normPairKey)) {
+            continue;
+          }
+          seenFixtureKeys.add(normPairKey);
           if (matchIdStr) seenMatchIds.add(matchIdStr);
 
           mappedMatches.push({
-            id: matchIdStr || `${dateStr}-${team1Name}-${team2Name}`,
+            id: matchIdStr || `${isoDate}-${team1Name}-${team2Name}`,
             round: m.roundName || m.tournamentStage || m.status?.reason?.short || 'Rodada',
-            date: dateStr,
+            date: isoDate,
             time,
+            utcTime: m.status?.utcTime || undefined,
             team1: team1Name,
             team2: team2Name,
             team1Id: m.home?.id,
@@ -1342,11 +1357,15 @@ export async function scrapeFotMobMatchesByDate(dateStr: string): Promise<any[]>
     }
   })();
 
-  inFlightRequests.set(cacheKey, fetchPromise);
+  if (!forceRefresh) {
+    inFlightRequests.set(cacheKey, fetchPromise);
+  }
   try {
     return await fetchPromise;
   } finally {
-    inFlightRequests.delete(cacheKey);
+    if (!forceRefresh) {
+      inFlightRequests.delete(cacheKey);
+    }
   }
 }
 
@@ -1386,32 +1405,7 @@ export async function scrapeFotMobMatchById(matchId: string, forceRefresh = fals
       const home = teams[0] || general.homeTeam || {};
       const away = teams[1] || general.awayTeam || {};
 
-      const shortReason = String(st?.reason?.short || '').toLowerCase().trim();
-      let status: 'scheduled' | 'live' | 'finished' | 'postponed' | 'cancelled' = 'scheduled';
-
-      if (
-        st?.cancelled ||
-        shortReason === 'canc' ||
-        shortReason === 'can' ||
-        shortReason === 'aband'
-      ) {
-        status = 'cancelled';
-      } else if (
-        shortReason === 'postp' ||
-        shortReason === 'adia' ||
-        shortReason === 'susp'
-      ) {
-        status = 'postponed';
-      } else if (
-        st?.finished ||
-        shortReason === 'ft' ||
-        shortReason === 'pen' ||
-        shortReason === 'aet'
-      ) {
-        status = 'finished';
-      } else if (st?.started && !st?.finished) {
-        status = 'live';
-      }
+      const status = extractFotMobStatus(st);
 
       let score: { ft: [number, number] } | null = null;
       if (status === 'live' || status === 'finished') {
@@ -1430,25 +1424,10 @@ export async function scrapeFotMobMatchById(matchId: string, forceRefresh = fals
         }
       }
 
-      let date = '';
-      let time = '16:00';
       const utcTime = st?.utcTime || general?.matchTimeUTCDate;
-      if (utcTime) {
-        const dt = new Date(utcTime);
-        if (!isNaN(dt.getTime())) {
-          date = new Intl.DateTimeFormat('en-CA', {
-            timeZone: 'America/Sao_Paulo',
-            year: 'numeric',
-            month: '2-digit',
-            day: '2-digit',
-          }).format(dt);
-          time = dt.toLocaleTimeString('pt-BR', {
-            hour: '2-digit',
-            minute: '2-digit',
-            timeZone: 'America/Sao_Paulo',
-          });
-        }
-      }
+      const brDateTime = formatUtcToBrasiliaDateTime(utcTime);
+      const date = brDateTime?.date || '';
+      const time = brDateTime?.time || '16:00';
 
       const mapped = {
         id: cleanId,

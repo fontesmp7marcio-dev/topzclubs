@@ -20,22 +20,55 @@ function normalizeBetDateStr(dateStr?: string): string {
   return trimmed;
 }
 
+function getBetLegSignature(bet: BetItem): string | null {
+  if (!Array.isArray(bet.legs) || bet.legs.length === 0) return null;
+  const ids = bet.legs
+    .map((l) => String(l.matchId || l.id || '').trim())
+    .filter((id) => /^\d+$/.test(id));
+  if (ids.length !== bet.legs.length || ids.length === 0) return null;
+  return ids.sort().join('|');
+}
+
+function hasConsistentLegDates(bet: BetItem, normDate: string): boolean {
+  if (!normDate || !Array.isArray(bet.legs) || bet.legs.length === 0) return true;
+  return bet.legs.every((l) => {
+    const ld = normalizeBetDateStr(l.date);
+    return !ld || ld === normDate;
+  });
+}
+
 function dedupeBetsList(list: BetItem[]): BetItem[] {
+  // Prefer bets whose bet.date actually matches their legs' dates so corrupted cross-date clones lose deduplication
+  const prioritized = [...list].sort((a, b) => {
+    const aOk = hasConsistentLegDates(a, normalizeBetDateStr(a?.date)) ? 1 : 0;
+    const bOk = hasConsistentLegDates(b, normalizeBetDateStr(b?.date)) ? 1 : 0;
+    return bOk - aOk;
+  });
+
   const seenIds = new Set<string>();
   const seenKeys = new Set<string>();
+  const seenLegSignatures = new Set<string>();
   const uniqueBets: BetItem[] = [];
 
-  for (const rawBet of list) {
+  for (const rawBet of prioritized) {
     if (!rawBet || !rawBet.id || seenIds.has(rawBet.id)) continue;
     seenIds.add(rawBet.id);
 
     const normDate = normalizeBetDateStr(rawBet.date);
     const b = normDate && normDate !== rawBet.date ? { ...rawBet, date: normDate } : rawBet;
 
+    const legSig = getBetLegSignature(b);
+    if (legSig) {
+      if (seenLegSignatures.has(legSig)) continue;
+      seenLegSignatures.add(legSig);
+    }
+
     const titleNorm = (b.title || '').toLowerCase().trim();
-    const compositeKey = `${normDate}_${titleNorm}`;
-    if (compositeKey && seenKeys.has(compositeKey)) continue;
-    if (compositeKey) seenKeys.add(compositeKey);
+    if (titleNorm) {
+      const compositeKey = `${normDate}_${titleNorm}`;
+      if (seenKeys.has(compositeKey)) continue;
+      seenKeys.add(compositeKey);
+    }
 
     uniqueBets.push(b);
   }
@@ -53,7 +86,7 @@ export function useBalancoData(
       const saved = localStorage.getItem(LOCAL_STORAGE_BETS_KEY);
       if (saved) {
         const parsed = JSON.parse(saved);
-        if (Array.isArray(parsed)) return parsed;
+        if (Array.isArray(parsed)) return dedupeBetsList(parsed);
       }
     } catch (e) {
       console.warn('Error reading bets from localStorage:', e);
@@ -272,9 +305,11 @@ export function useBalancoData(
       }
       // 2. Prevent duplicate ticket creation if same date + title exists
       const titleNorm = (sanitizedBet.title || '').toLowerCase().trim();
-      const existingIdx = prev.findIndex(
-        (b) => normalizeBetDateStr(b.date) === sanitizedBet.date && (b.title || '').toLowerCase().trim() === titleNorm
-      );
+      const existingIdx = titleNorm
+        ? prev.findIndex(
+            (b) => normalizeBetDateStr(b.date) === sanitizedBet.date && (b.title || '').toLowerCase().trim() === titleNorm
+          )
+        : -1;
       if (existingIdx >= 0) {
         const next = [...prev];
         next[existingIdx] = sanitizedBet;
@@ -319,9 +354,11 @@ export function useBalancoData(
           continue;
         }
         const titleNorm = (sanitizedBet.title || '').toLowerCase().trim();
-        const existingIdx = next.findIndex(
-          (b) => normalizeBetDateStr(b.date) === sanitizedBet.date && (b.title || '').toLowerCase().trim() === titleNorm
-        );
+        const existingIdx = titleNorm
+          ? next.findIndex(
+              (b) => normalizeBetDateStr(b.date) === sanitizedBet.date && (b.title || '').toLowerCase().trim() === titleNorm
+            )
+          : -1;
         if (existingIdx >= 0) {
           next[existingIdx] = sanitizedBet;
           continue;

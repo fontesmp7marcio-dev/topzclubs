@@ -2,6 +2,7 @@ import { Match, MatchFilters, MatchItem, DEFAULT_MATCH_FILTERS } from '../types'
 import { isTeamNameInFavorites, normalizeTeamName } from '../data/favoriteClubs';
 import { getTeamId } from './teamCrests';
 import { HISTORICAL_MATCHES_DATA } from '../data/historicalMatches';
+import { parseSortableDateMs } from './dateUtils';
 
 /**
  * Determines whether a tournament / league is classified as a Cup (Copa / Torneio Eliminatório / Continental / Internacional)
@@ -288,7 +289,7 @@ export function generateFallbackTeamMatches(teamName: string, teamId: number): M
 
   // Sort descending by date (most recent first)
   const sorted = [...matched].sort((a, b) => {
-    return new Date(b.date).getTime() - new Date(a.date).getTime();
+    return parseSortableDateMs(b.date) - parseSortableDateMs(a.date);
   });
 
   const res = sorted.map((m, idx) => {

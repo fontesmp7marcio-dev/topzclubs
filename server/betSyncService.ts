@@ -83,7 +83,7 @@ export async function syncPendingBetsInBackground(options?: {
     await Promise.all(
       Array.from(datesToFetch).map(async (d) => {
         try {
-          const dayMatches = await scrapeFotMobMatchesByDate(d);
+          const dayMatches = await scrapeFotMobMatchesByDate(d, Boolean(options?.forceRefresh));
           if (Array.isArray(dayMatches)) {
             allMatchesPool.push(...dayMatches);
           }

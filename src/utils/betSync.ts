@@ -289,10 +289,16 @@ export function extractScoreFromMatch(m: any): { homeScore?: number; awayScore?:
     rawMatchStatus === 'canceled' ||
     rawMatchStatus === 'canc' ||
     rawMatchStatus === 'can' ||
+    rawMatchStatus === 'aband' ||
+    rawMatchStatus === 'abandoned' ||
     rawMatchStatus === 'postponed' ||
     rawMatchStatus === 'postp' ||
+    rawMatchStatus === 'pp' ||
     rawMatchStatus === 'adia' ||
-    rawMatchStatus === 'adiado'
+    rawMatchStatus === 'adiado' ||
+    rawMatchStatus === 'susp' ||
+    rawMatchStatus === 'delayed' ||
+    rawMatchStatus === 'int'
   ) {
     return {};
   }
@@ -349,6 +355,28 @@ export function extractStatusFromMatch(m: any): 'scheduled' | 'live' | 'finished
     .toLowerCase()
     .trim();
 
+  const shortKey = String(m.status?.reason?.shortKey || '').toLowerCase().trim();
+  const longKey = String(m.status?.reason?.longKey || '').toLowerCase().trim();
+
+  // Check POSTPONED before cancelled because FotMob sets status.cancelled = true on PP postponed matches
+  if (
+    s === 'pp' ||
+    s === 'postponed' ||
+    s === 'adiado' ||
+    s === 'postp' ||
+    s === 'adia' ||
+    s === 'susp' ||
+    s === 'delayed' ||
+    s === 'int' ||
+    shortKey.includes('postponed') ||
+    longKey.includes('postponed') ||
+    shortKey.includes('suspended') ||
+    longKey.includes('suspended') ||
+    m.isPostponed === true
+  ) {
+    return 'postponed';
+  }
+
   if (
     s === 'cancelled' ||
     s === 'canceled' ||
@@ -360,17 +388,6 @@ export function extractStatusFromMatch(m: any): 'scheduled' | 'live' | 'finished
     m.status?.cancelled === true
   ) {
     return 'cancelled';
-  }
-
-  if (
-    s === 'postponed' ||
-    s === 'adiado' ||
-    s === 'postp' ||
-    s === 'adia' ||
-    s === 'susp' ||
-    m.isPostponed === true
-  ) {
-    return 'postponed';
   }
 
   if (
@@ -495,8 +512,14 @@ export function resolveOfficialMatchResult(
     awayScore = scores.awayScore;
   }
 
-  // Check candidate from teamRawMatches (for past verified results if not in matches or if rawMatch has definitive verified finished status)
-  if (rawMatchFound) {
+  // Check candidate from teamRawMatches (for past verified results if not in matches or if rawMatch is the exact same fixture with finished status)
+  const isSameFixtureAsMatchFound =
+    !matchFound ||
+    (Boolean(matchFound.id) &&
+      Boolean(rawMatchFound?.id) &&
+      String(matchFound.id) === String(rawMatchFound.id));
+
+  if (rawMatchFound && isSameFixtureAsMatchFound) {
     const rawStatus = extractStatusFromMatch(rawMatchFound);
     const rawScores = extractScoreFromMatch(rawMatchFound);
     if (
@@ -504,7 +527,8 @@ export function resolveOfficialMatchResult(
       rawScores.homeScore !== undefined &&
       rawScores.awayScore !== undefined &&
       !(matchFound as any)?.isVoided &&
-      status !== 'cancelled'
+      status !== 'cancelled' &&
+      status !== 'postponed'
     ) {
       homeScore = rawScores.homeScore;
       awayScore = rawScores.awayScore;

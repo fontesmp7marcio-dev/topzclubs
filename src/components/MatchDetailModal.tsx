@@ -2,6 +2,7 @@ import React, { useState } from 'react';
 import { Match, SofascoreMatchDetails } from '../types';
 import { TeamCrest } from './TeamCrest';
 import { ArrowLeft, Plus, Check, Trophy, Shield, Activity, MapPin, Calendar, Clock, BarChart3, Users, PlaySquare } from 'lucide-react';
+import { formatBrasiliaDateHeader } from '../utils/dateUtils';
 
 interface MatchDetailModalProps {
   match: Match | null;
@@ -26,7 +27,16 @@ export const MatchDetailModal: React.FC<MatchDetailModalProps> = ({
   const isStarted = match.status === 'live' || match.status === 'finished';
   const score1 = match.score?.ft ? match.score.ft[0] : (isStarted ? 0 : '-');
   const score2 = match.score?.ft ? match.score.ft[1] : (isStarted ? 0 : '-');
-  const statusLabel = match.status === 'live' ? 'Ao vivo' : match.status === 'finished' ? 'Encerrado' : 'Agendado';
+  const statusLabel =
+    match.status === 'live'
+      ? 'Ao vivo'
+      : match.status === 'finished'
+      ? 'Encerrado'
+      : match.status === 'postponed'
+      ? 'Adiado'
+      : match.status === 'cancelled'
+      ? 'Cancelado'
+      : 'Agendado';
 
   const tabs = [
     { id: 'geral', label: 'Visão geral' },
@@ -99,7 +109,9 @@ export const MatchDetailModal: React.FC<MatchDetailModalProps> = ({
         <div className="p-4 sm:p-6 bg-gradient-to-b from-[#181818] to-[#121212] border-b border-[#222222]">
           
           <div className="text-center text-[11px] text-zinc-400 mb-4 flex items-center justify-center gap-2">
-            <span>ter., 1 de setembro, {match.time || '15:45'}</span>
+            <span>
+              {match.date ? formatBrasiliaDateHeader(match.date) : 'Data a confirmar'}, {match.time || '15:45'}
+            </span>
             <span>•</span>
             <span className="flex items-center gap-1">
               <MapPin className="w-3 h-3 text-zinc-500" />

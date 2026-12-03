@@ -1,4 +1,5 @@
 import { Match, StandingItem, HeadToHeadStats } from '../types';
+import { parseSortableDateMs } from './dateUtils';
 
 export function calculateStandings(matches: Match[]): StandingItem[] {
   const tableMap = new Map<string, {
@@ -53,7 +54,7 @@ export function calculateStandings(matches: Match[]): StandingItem[] {
 
   // Sort matches by date to ensure proper form sequence
   const sortedMatches = [...matches].sort((a, b) => {
-    return new Date(a.date).getTime() - new Date(b.date).getTime();
+    return parseSortableDateMs(a.date) - parseSortableDateMs(b.date);
   });
 
   for (const match of sortedMatches) {

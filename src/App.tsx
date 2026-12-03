@@ -18,7 +18,7 @@ const SimuladorBanca = React.lazy(() => import('./components/SimuladorBanca').th
 const RelatorioConfrontos = React.lazy(() => import('./components/RelatorioConfrontos').then(m => ({ default: m.RelatorioConfrontos })));
 const NotificacoesView = React.lazy(() => import('./components/NotificacoesView').then(m => ({ default: m.NotificacoesView })));
 import { calculateStandings } from './utils/standings';
-import { getBrasiliaTodayStr, addDaysToDateStr } from './utils/dateUtils';
+import { getBrasiliaTodayStr, addDaysToDateStr, normalizeDateStr } from './utils/dateUtils';
 import { isFemaleOrWomensMatch } from './utils/femaleFilter';
 import { filterTeamPastMatches, calculateTeamEmojis } from './utils/competitionFilter';
 import { autoCheckAndRenewPushSubscription } from './utils/pushManager';
@@ -63,6 +63,7 @@ export default function App() {
     }
   });
   const fetchedFormsRef = React.useRef<Set<string>>(new Set());
+  const dateReqIdRef = React.useRef<number>(0);
 
   // Global shared state for Balanço, Simulador de Banca and Raio-X (Single Source of Truth)
   const balancoData = useBalancoData(teamRawMatches, dateMatches);
@@ -364,24 +365,45 @@ export default function App() {
     setIsLoading(false);
   }, []);
 
-  // Fetch all matches for a specific date
-  const loadMatchesForDate = useCallback(async (dateStr: string) => {
+  // Fetch all matches for a specific date (guarded against out-of-order responses)
+  const loadMatchesForDate = useCallback(async (dateStr: string, forceRefresh = false) => {
+    const targetDate = normalizeDateStr(dateStr) || dateStr;
+    const reqId = ++dateReqIdRef.current;
+    if (!forceRefresh) {
+      setDateMatches([]);
+    }
     setIsDateMatchesLoading(true);
     try {
-      const res = await fetch(`/api/fotmob/matches-by-date?date=${dateStr}`);
+      const res = await fetch(
+        `/api/fotmob/matches-by-date?date=${encodeURIComponent(targetDate)}${forceRefresh ? '&refresh=true' : ''}`
+      );
+      if (reqId !== dateReqIdRef.current) return;
       if (res.ok) {
         const data = await res.json();
+        if (reqId !== dateReqIdRef.current) return;
         if (data && Array.isArray(data.matches)) {
-          const cleanMatches = data.matches.filter(
-            (m: any) => !isFemaleOrWomensMatch(m.leagueName, m.team1, m.team2)
-          );
+          const cleanMatches = data.matches
+            .filter(
+              (m: any) =>
+                !isFemaleOrWomensMatch(m.leagueName, m.team1, m.team2) &&
+                (!m.date || normalizeDateStr(m.date) === targetDate)
+            )
+            .map((m: any) => ({
+              ...m,
+              date: normalizeDateStr(m.date) || targetDate,
+            }));
           setDateMatches(cleanMatches);
+        } else {
+          setDateMatches([]);
         }
       }
     } catch (err) {
+      if (reqId !== dateReqIdRef.current) return;
       console.warn('Error loading matches for date:', err);
     } finally {
-      setIsDateMatchesLoading(false);
+      if (reqId === dateReqIdRef.current) {
+        setIsDateMatchesLoading(false);
+      }
     }
   }, []);
 
@@ -520,7 +542,7 @@ export default function App() {
         onSelectLeague={setSelectedLeague}
         searchQuery={searchQuery}
         onSearchChange={setSearchQuery}
-        onRefresh={() => selectedLeague ? loadLeagueData(selectedLeague, true) : loadMatchesForDate(selectedDate)}
+        onRefresh={() => selectedLeague ? loadLeagueData(selectedLeague, true) : loadMatchesForDate(selectedDate, true)}
         isLoading={isLoading || isDateMatchesLoading}
         onOpenMobileSidebar={() => setIsMobileSidebarOpen(true)}
         activeNavTab={activeNavTab}

@@ -747,8 +747,9 @@ function getBrasiliaDateISO(): string {
 // API: Scrape FotMob Matches By Date
 app.get('/api/fotmob/matches-by-date', async (req, res) => {
   const dateStr = (req.query.date as string) || getBrasiliaDateISO();
+  const refresh = req.query.refresh === 'true';
   try {
-    const matches = await scrapeFotMobMatchesByDate(dateStr);
+    const matches = await scrapeFotMobMatchesByDate(dateStr, refresh);
     res.json({ matches });
   } catch (err: any) {
     console.error(`Erro ao buscar partidas para data ${dateStr}:`, err);
