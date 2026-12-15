@@ -2,7 +2,11 @@
 // Crawls official Opta & FotMob data directly from https://www.fotmob.com/pt-BR
 
 import crypto from 'crypto';
+import fs from 'fs';
+import path from 'path';
 import { formatUtcToBrasiliaDateTime, getBrasiliaTodayStr, normalizeDateStr } from '../src/utils/dateUtils';
+import { USER_FAVORITE_CLUBS_DATA } from '../src/data/favoriteClubs';
+import { fetchSharedFavorites } from './supabase';
 
 export function extractFotMobStatus(
   st: any
@@ -365,11 +369,28 @@ function buildFotMobXmasHeader(pathAndQuery: string): string {
   return Buffer.from(JSON.stringify({ body, signature })).toString('base64');
 }
 
+const turnstileBlockedEndpoints = new Map<string, number>();
+const TURNSTILE_COOLDOWN_MS = 5 * 60 * 1000;
+
+function getApiRoutePrefix(normalizedPath: string): string {
+  const qIdx = normalizedPath.indexOf('?');
+  return qIdx >= 0 ? normalizedPath.slice(0, qIdx) : normalizedPath;
+}
+
 async function fetchFotMobApi(pathAndQuery: string, timeoutMs = 6000): Promise<Response> {
+  const normalizedPath = pathAndQuery.startsWith('/') ? pathAndQuery : `/${pathAndQuery}`;
+  const routePrefix = getApiRoutePrefix(normalizedPath);
+  const blockedUntil = turnstileBlockedEndpoints.get(routePrefix) || 0;
+  if (blockedUntil > Date.now()) {
+    return new Response(JSON.stringify({ code: 'TURNSTILE_SILENT' }), {
+      status: 403,
+      headers: { 'Content-Type': 'application/json' },
+    });
+  }
+
   if (fotmobXmasConfig.fetchedAt === 0) {
     await refreshFotMobXmasConfig(false);
   }
-  const normalizedPath = pathAndQuery.startsWith('/') ? pathAndQuery : `/${pathAndQuery}`;
   const fullUrl = `https://www.fotmob.com${normalizedPath}`;
 
   let res = await fetchWithTimeout(
@@ -385,6 +406,14 @@ async function fetchFotMobApi(pathAndQuery: string, timeoutMs = 6000): Promise<R
 
   if (res.status === 401 || res.status === 403) {
     const rejected = res.headers.get('x-mas-rejected');
+    if (res.status === 403 && !rejected) {
+      const bodyText = await res.text().catch(() => '');
+      if (bodyText.includes('TURNSTILE')) {
+        turnstileBlockedEndpoints.set(routePrefix, Date.now() + TURNSTILE_COOLDOWN_MS);
+        return new Response(bodyText, { status: 403, headers: { 'Content-Type': 'application/json' } });
+      }
+    }
+
     if (rejected === 'code-expired') {
       const serverDateStr = res.headers.get('date');
       if (serverDateStr) {
@@ -681,6 +710,7 @@ export async function scrapeFotMobMatchDetails(pageUrl: string, forceRefresh = f
 
     const content = pp.content || {};
     const header = pp.header || {};
+    const general = pp.general || {};
     const statsGroups = content.stats?.Periods?.All?.stats || [];
 
     // Flatten stats
@@ -790,7 +820,7 @@ export async function scrapeFotMobMatchDetails(pageUrl: string, forceRefresh = f
 
     const result = {
       matchId: header.teams?.[0]?.name ? `${header.teams[0].name}-vs-${header.teams[1]?.name}` : 'fotmob-match',
-      tournament: header.tournament?.name || 'Competição',
+      tournament: general.leagueName || header.tournament?.name || 'Competição',
       status: header.status?.reason?.long || 'Encerrado',
       possession,
       expectedGoals,
@@ -897,6 +927,56 @@ export async function searchFotMobTeam(term: string) {
   } catch (err) {
     console.warn(`[FotMob Scraper] Search failed for team "${term}":`, err);
   }
+
+  // Fallback: Search local catalog (scraped_teams.json + USER_FAVORITE_CLUBS_DATA + cached clubs)
+  try {
+    const q = term.trim().toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '');
+    const candidates: Array<{ id: number; name: string; country: string; leagueName: string }> = [];
+    const seenIds = new Set<number>();
+
+    for (const c of USER_FAVORITE_CLUBS_DATA) {
+      if (c.id && !seenIds.has(c.id)) {
+        seenIds.add(c.id);
+        candidates.push({ id: c.id, name: c.name, country: c.country || '', leagueName: c.league || '' });
+      }
+    }
+
+    const scrapedPath = path.join(process.cwd(), 'scraped_teams.json');
+    if (fs.existsSync(scrapedPath)) {
+      const scrapedMap = JSON.parse(fs.readFileSync(scrapedPath, 'utf-8')) as Record<string, number>;
+      for (const [name, id] of Object.entries(scrapedMap)) {
+        const numId = Number(id);
+        if (numId > 0 && !seenIds.has(numId)) {
+          seenIds.add(numId);
+          candidates.push({ id: numId, name, country: '', leagueName: '' });
+        }
+      }
+    }
+
+    const matched = candidates
+      .filter((c) => {
+        const norm = c.name.toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '');
+        return norm.includes(q);
+      })
+      .slice(0, 12)
+      .map((c) => ({
+        id: c.id,
+        name: c.name,
+        leagueId: undefined,
+        leagueName: c.leagueName,
+        country: c.country,
+        imageUrl: `https://images.fotmob.com/image_resources/logo/teamlogo/${c.id}.png`,
+      }));
+
+    if (matched.length > 0) {
+      const fallbackRes = { team: matched[0], teams: matched, matches: [] };
+      memoryCache.set(cacheKey, { data: fallbackRes, timestamp: Date.now() });
+      return fallbackRes;
+    }
+  } catch {
+    // Ignore local search fallback errors
+  }
+
   return null;
 }
 
@@ -1169,50 +1249,604 @@ export async function scrapeFotMobTeamFixtures(teamId: number, teamSlug = 'team'
   }
 }
 
+// ==========================================
+// FAVORITE CLUBS SCHEDULE CACHE & AGGREGATOR
+// ==========================================
+
+interface CachedScheduleFixture {
+  id: string;
+  round: string;
+  date: string; // YYYY-MM-DD (Brasilia)
+  time: string; // HH:mm (Brasilia)
+  utcTime?: string;
+  utcTs: number;
+  team1: string;
+  team2: string;
+  team1Id?: number;
+  team2Id?: number;
+  score: { ft: [number, number] } | null;
+  status: 'scheduled' | 'live' | 'finished' | 'postponed' | 'cancelled';
+  liveMinute?: string;
+  stadium?: string;
+  leagueId?: number;
+  leagueName: string;
+  countryCcode?: string;
+  fotmobPageUrl?: string;
+  isCup: boolean;
+}
+
+interface TeamScheduleCacheEntry {
+  fetchedAt: number;
+  teamId: number;
+  teamName: string;
+  country?: string;
+  fixtures: CachedScheduleFixture[];
+}
+
+const COUNTRY_NAME_TO_CCODE: Record<string, string> = {
+  brasil: 'BRA',
+  brazil: 'BRA',
+  bra: 'BRA',
+  inglaterra: 'ENG',
+  england: 'ENG',
+  eng: 'ENG',
+  espanha: 'ESP',
+  spain: 'ESP',
+  esp: 'ESP',
+  alemanha: 'GER',
+  germany: 'GER',
+  ger: 'GER',
+  italia: 'ITA',
+  italy: 'ITA',
+  ita: 'ITA',
+  franca: 'FRA',
+  france: 'FRA',
+  fra: 'FRA',
+  portugal: 'POR',
+  por: 'POR',
+  holanda: 'NED',
+  netherlands: 'NED',
+  ned: 'NED',
+  argentina: 'ARG',
+  arg: 'ARG',
+  uruguai: 'URU',
+  uruguay: 'URU',
+  uru: 'URU',
+  chile: 'CHI',
+  chi: 'CHI',
+  colombia: 'COL',
+  col: 'COL',
+  paraguai: 'PAR',
+  paraguay: 'PAR',
+  par: 'PAR',
+  peru: 'PER',
+  per: 'PER',
+  equador: 'ECU',
+  ecuador: 'ECU',
+  ecu: 'ECU',
+  bolivia: 'BOL',
+  bol: 'BOL',
+  'estados unidos': 'USA',
+  usa: 'USA',
+  mls: 'USA',
+  mexico: 'MEX',
+  mex: 'MEX',
+  canada: 'CAN',
+  can: 'CAN',
+  'arabia saudita': 'SAU',
+  'saudi arabia': 'SAU',
+  sau: 'SAU',
+  ksa: 'SAU',
+  catar: 'QAT',
+  qatar: 'QAT',
+  qat: 'QAT',
+  uae: 'UAE',
+  turquia: 'TUR',
+  turkey: 'TUR',
+  tur: 'TUR',
+  russia: 'RUS',
+  rus: 'RUS',
+  ucrania: 'UKR',
+  ukraine: 'UKR',
+  ukr: 'UKR',
+  escocia: 'SCO',
+  scotland: 'SCO',
+  sco: 'SCO',
+  irlanda: 'IRL',
+  ireland: 'IRL',
+  irl: 'IRL',
+  dinamarca: 'DEN',
+  denmark: 'DEN',
+  den: 'DEN',
+  suecia: 'SWE',
+  sweden: 'SWE',
+  swe: 'SWE',
+  noruega: 'NOR',
+  norway: 'NOR',
+  nor: 'NOR',
+  finlandia: 'FIN',
+  finland: 'FIN',
+  fin: 'FIN',
+  islandia: 'ISL',
+  iceland: 'ISL',
+  isl: 'ISL',
+  polonia: 'POL',
+  poland: 'POL',
+  pol: 'POL',
+  hungria: 'HUN',
+  hungary: 'HUN',
+  hun: 'HUN',
+  eslovaquia: 'SVK',
+  slovakia: 'SVK',
+  svk: 'SVK',
+  'republica tcheca': 'CZE',
+  czechia: 'CZE',
+  cze: 'CZE',
+  croacia: 'CRO',
+  croatia: 'CRO',
+  cro: 'CRO',
+  servia: 'SRB',
+  serbia: 'SRB',
+  srb: 'SRB',
+  romenia: 'ROU',
+  romania: 'ROU',
+  rou: 'ROU',
+  bulgaria: 'BUL',
+  bul: 'BUL',
+  'macedonia do norte': 'MKD',
+  mkd: 'MKD',
+  suica: 'SUI',
+  switzerland: 'SUI',
+  sui: 'SUI',
+  belgica: 'BEL',
+  belgium: 'BEL',
+  bel: 'BEL',
+  austria: 'AUT',
+  aut: 'AUT',
+  grecia: 'GRE',
+  greece: 'GRE',
+  gre: 'GRE',
+  chipre: 'CYP',
+  cyprus: 'CYP',
+  cyp: 'CYP',
+  egito: 'EGY',
+  egypt: 'EGY',
+  egy: 'EGY',
+  marrocos: 'MAR',
+  morocco: 'MAR',
+  mar: 'MAR',
+  'africa do sul': 'RSA',
+  'south africa': 'RSA',
+  rsa: 'RSA',
+  zaf: 'RSA',
+  china: 'CHN',
+  chn: 'CHN',
+  japao: 'JPN',
+  japan: 'JPN',
+  jpn: 'JPN',
+  'coreia do sul': 'KOR',
+  'south korea': 'KOR',
+  kor: 'KOR',
+  australia: 'AUS',
+  aus: 'AUS',
+  bangladesh: 'BAN',
+  ban: 'BAN',
+  iraque: 'IRQ',
+  iraq: 'IRQ',
+  irq: 'IRQ',
+};
+
+function resolveCountryCcodeFromName(countryName?: string): string | undefined {
+  if (!countryName) return undefined;
+  const norm = countryName
+    .toLowerCase()
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .trim();
+  if (COUNTRY_NAME_TO_CCODE[norm]) return COUNTRY_NAME_TO_CCODE[norm];
+  if (/^[a-z]{3}$/i.test(countryName.trim())) {
+    const up = countryName.trim().toUpperCase();
+    if (up === 'KSA') return 'SAU';
+    if (up === 'ZAF') return 'RSA';
+    return up;
+  }
+  return undefined;
+}
+
+function disambiguateLeagueName(rawName: string, ccode: string): string {
+  if (rawName === 'Premier League' && ccode !== 'ENG') {
+    if (ccode === 'RUS') return 'Russian Premier League';
+    if (ccode === 'EGY') return 'Egyptian Premier League';
+    if (ccode === 'RSA' || ccode === 'ZAF') return 'Premier Soccer League';
+    if (ccode === 'CAN') return 'Canadian Premier League';
+    if (ccode && ccode !== 'INT') return `Premier League (${ccode})`;
+  }
+  return rawName;
+}
+
+const scheduleCachePath = path.join(process.cwd(), 'server', 'favoriteScheduleCache.json');
+const favoriteScheduleCache = new Map<number, TeamScheduleCacheEntry>();
+const scheduleMatchIndexById = new Map<string, CachedScheduleFixture>();
+let leagueCcodeMapCache: { map: Map<number, string>; loadedAt: number } | null = null;
+let scheduleSaveTimer: NodeJS.Timeout | null = null;
+let backgroundRefreshRunning = false;
+
+function indexFixturesInLookup(fixtures: CachedScheduleFixture[]) {
+  for (const fx of fixtures) {
+    if (fx.id) {
+      scheduleMatchIndexById.set(String(fx.id), fx);
+    }
+  }
+}
+
+try {
+  if (fs.existsSync(scheduleCachePath)) {
+    const raw = JSON.parse(fs.readFileSync(scheduleCachePath, 'utf-8'));
+    if (raw && typeof raw === 'object') {
+      for (const [k, entry] of Object.entries(raw)) {
+        const teamId = Number(k);
+        const e = entry as TeamScheduleCacheEntry;
+        if (teamId > 0 && e && Array.isArray(e.fixtures)) {
+          favoriteScheduleCache.set(teamId, e);
+          indexFixturesInLookup(e.fixtures);
+        }
+      }
+      console.log(`[FotMob Schedule Cache] Loaded ${favoriteScheduleCache.size} favorite clubs from disk`);
+    }
+  }
+} catch (err) {
+  console.warn('[FotMob Schedule Cache] Could not load disk cache:', err);
+}
+
+function saveScheduleCacheDebounced() {
+  if (scheduleSaveTimer) clearTimeout(scheduleSaveTimer);
+  scheduleSaveTimer = setTimeout(() => {
+    try {
+      const obj: Record<string, TeamScheduleCacheEntry> = {};
+      for (const [k, v] of favoriteScheduleCache.entries()) {
+        obj[String(k)] = v;
+      }
+      fs.writeFileSync(scheduleCachePath, JSON.stringify(obj), 'utf-8');
+    } catch (err) {
+      console.warn('[FotMob Schedule Cache] Could not write disk cache:', err);
+    }
+  }, 1500);
+}
+
+async function getLeagueCcodeMap(): Promise<Map<number, string>> {
+  if (leagueCcodeMapCache && Date.now() - leagueCcodeMapCache.loadedAt < 30 * 60 * 1000) {
+    return leagueCcodeMapCache.map;
+  }
+  const map = new Map<number, string>();
+  try {
+    const allLeagues = await scrapeFotMobAllLeagues('pt-BR');
+    if (allLeagues) {
+      for (const pop of allLeagues.popular || []) {
+        if (pop.id && pop.ccode) map.set(Number(pop.id), String(pop.ccode).toUpperCase());
+      }
+      for (const intGrp of allLeagues.international || []) {
+        const ccode = String(intGrp.ccode || 'INT').toUpperCase();
+        for (const l of intGrp.leagues || []) {
+          if (l.id) map.set(Number(l.id), ccode);
+        }
+      }
+      for (const c of allLeagues.countries || []) {
+        const ccode = String(c.ccode || 'INT').toUpperCase();
+        for (const l of c.leagues || []) {
+          if (l.id) map.set(Number(l.id), ccode);
+        }
+      }
+    }
+  } catch {
+    // Non-blocking
+  }
+  leagueCcodeMapCache = { map, loadedAt: Date.now() };
+  return map;
+}
+
+function parseAllScheduleFixturesFromTeamPayload(
+  teamData: any,
+  club: { id: number; name?: string; country?: string },
+  leagueCcodeMap: Map<number, string>
+): CachedScheduleFixture[] {
+  const rawFixtures =
+    teamData?.fixtures?.allFixtures?.fixtures ||
+    teamData?.fixtures?.allFixtures ||
+    teamData?.fixtures?.fixtures ||
+    teamData?.fixtures ||
+    [];
+
+  if (!Array.isArray(rawFixtures) || rawFixtures.length === 0) return [];
+
+  const clubCcode =
+    resolveCountryCcodeFromName(club.country) ||
+    resolveCountryCcodeFromName(teamData?.details?.country) ||
+    'INT';
+
+  const mapped: CachedScheduleFixture[] = [];
+
+  for (const f of rawFixtures) {
+    if (!f) continue;
+    const utcTime = f.status?.utcTime;
+    const brDateTime = formatUtcToBrasiliaDateTime(utcTime);
+    if (!brDateTime) continue;
+
+    const status = extractFotMobStatus(f.status);
+    const team1Name = f.home?.longName || f.home?.name || 'Time Mandante';
+    const team2Name = f.away?.longName || f.away?.name || f.opponent?.name || 'Time Visitante';
+    const rawLeagueName = f.tournament?.name || 'Liga';
+
+    if (isNonMaleProMatch(rawLeagueName, team1Name, team2Name)) {
+      continue;
+    }
+
+    const leagueId = f.tournament?.leagueId ? Number(f.tournament.leagueId) : undefined;
+    const isContinentalCup =
+      /champions league|europa league|conference league|libertadores|sudamericana|recopa|nations league|world cup|mundial|afc|caf|concacaf|copa america/i.test(
+        rawLeagueName
+      );
+    const ccode =
+      (leagueId && leagueCcodeMap.get(leagueId)) ||
+      (isContinentalCup ? 'INT' : clubCcode) ||
+      'INT';
+
+    const leagueName = disambiguateLeagueName(rawLeagueName, ccode);
+
+    let score: { ft: [number, number] } | null = null;
+    if (status !== 'scheduled' && status !== 'cancelled' && status !== 'postponed') {
+      if (typeof f.status?.scoreStr === 'string') {
+        const parts = f.status.scoreStr.split(/\s*[-:×x]\s*/);
+        if (parts.length === 2) {
+          const h = parseInt(parts[0], 10);
+          const a = parseInt(parts[1], 10);
+          if (!isNaN(h) && !isNaN(a)) {
+            score = { ft: [h, a] };
+          }
+        }
+      }
+      if (!score && typeof f.home?.score === 'number' && typeof f.away?.score === 'number') {
+        score = { ft: [Number(f.home.score), Number(f.away.score)] };
+      }
+    }
+
+    const matchIdStr = f.id ? String(f.id) : `${brDateTime.date}-${team1Name}-${team2Name}`;
+    const shortReason = f.status?.reason?.short;
+
+    mapped.push({
+      id: matchIdStr,
+      round: f.roundName || f.tournamentStage || shortReason || 'Rodada',
+      date: brDateTime.date,
+      time: brDateTime.time,
+      utcTime: utcTime || undefined,
+      utcTs: brDateTime.timestampMs,
+      team1: team1Name,
+      team2: team2Name,
+      team1Id: f.home?.id ? Number(f.home.id) : undefined,
+      team2Id: f.away?.id ? Number(f.away.id) : f.opponent?.id ? Number(f.opponent.id) : undefined,
+      score,
+      status,
+      liveMinute: f.status?.liveTime?.short || (shortReason && shortReason !== 'FT' ? shortReason : undefined),
+      stadium: f.status?.stadium || undefined,
+      leagueId,
+      leagueName,
+      countryCcode: ccode,
+      fotmobPageUrl: f.pageUrl || undefined,
+      isCup: isCupCompetition(leagueName, leagueId),
+    });
+  }
+
+  return mapped;
+}
+
+async function fetchSingleTeamSchedule(
+  club: { id: number; name?: string; country?: string },
+  leagueCcodeMap: Map<number, string>
+): Promise<TeamScheduleCacheEntry | null> {
+  const teamId = Number(club.id);
+  if (!teamId || teamId <= 0) return null;
+
+  const candidateUrls = [
+    `https://www.fotmob.com/pt-BR/teams/${teamId}/fixtures/team`,
+    `https://www.fotmob.com/pt-BR/teams/${teamId}/overview`,
+  ];
+
+  for (const url of candidateUrls) {
+    try {
+      const res = await fetchWithTimeout(url, { headers: HEADERS }, 6500);
+      if (!res.ok) continue;
+
+      const html = await res.text();
+      const nextMatch = html.match(/<script id="__NEXT_DATA__"[^>]*>(.*?)<\/script>/);
+      if (!nextMatch || !nextMatch[1]) continue;
+
+      const nextData = JSON.parse(nextMatch[1]);
+      const pp = nextData.props?.pageProps;
+      if (!pp) continue;
+
+      const teamData = pp?.fallback ? (Object.values(pp.fallback)[0] as any) : pp;
+      const fixtures = parseAllScheduleFixturesFromTeamPayload(teamData, club, leagueCcodeMap);
+      const resolvedName = teamData?.details?.name || club.name || `Team ${teamId}`;
+
+      const entry: TeamScheduleCacheEntry = {
+        fetchedAt: Date.now(),
+        teamId,
+        teamName: resolvedName,
+        country: club.country || teamData?.details?.country,
+        fixtures,
+      };
+      favoriteScheduleCache.set(teamId, entry);
+      indexFixturesInLookup(fixtures);
+
+      // Also keep team-fixtures memory cache warm so sequence emojis load instantly
+      const pastParsed = parseFixturesPayload(teamData, teamId, resolvedName);
+      if (pastParsed) {
+        memoryCache.set(`fotmob:team-fixtures:${teamId}`, { data: pastParsed, timestamp: Date.now() });
+      }
+
+      return entry;
+    } catch {
+      // Try next candidate URL
+    }
+  }
+  return null;
+}
+
+async function refreshClubsBatch(
+  clubs: Array<{ id: number; name: string; country?: string }>,
+  leagueCcodeMap: Map<number, string>,
+  concurrency = 25
+) {
+  for (let i = 0; i < clubs.length; i += concurrency) {
+    const chunk = clubs.slice(i, i + concurrency);
+    await Promise.all(chunk.map((club) => fetchSingleTeamSchedule(club, leagueCcodeMap)));
+  }
+  saveScheduleCacheDebounced();
+}
+
+async function getFavoriteClubsListForSchedule(): Promise<Array<{ id: number; name: string; country?: string }>> {
+  try {
+    const shared = await fetchSharedFavorites();
+    if (Array.isArray(shared) && shared.length > 0) {
+      const seen = new Set<number>();
+      const out: Array<{ id: number; name: string; country?: string }> = [];
+      for (const c of shared) {
+        const id = Number(c?.id);
+        if (id > 0 && !seen.has(id)) {
+          seen.add(id);
+          out.push({ id, name: c.name || '', country: c.country || '' });
+        }
+      }
+      if (out.length > 0) return out;
+    }
+  } catch {
+    // Fallback to static list
+  }
+  return USER_FAVORITE_CLUBS_DATA.map((c) => ({ id: c.id, name: c.name, country: c.country }));
+}
+
+async function getMatchesFromFavoriteClubs(isoDate: string, forceRefresh = false): Promise<any[]> {
+  const [clubs, leagueCcodeMap] = await Promise.all([
+    getFavoriteClubsListForSchedule(),
+    getLeagueCcodeMap(),
+  ]);
+
+  const now = Date.now();
+  const todayIso = getBrasiliaTodayStr();
+
+  const syncRefreshList: Array<{ id: number; name: string; country?: string }> = [];
+  const bgRefreshList: Array<{ id: number; name: string; country?: string }> = [];
+
+  for (const club of clubs) {
+    const cached = favoriteScheduleCache.get(club.id);
+    if (!cached) {
+      syncRefreshList.push(club);
+      continue;
+    }
+
+    const age = now - cached.fetchedAt;
+    const hasMatchOnTarget = cached.fixtures.some((f) => f.date === isoDate);
+    const hasLiveOrActiveToday = cached.fixtures.some(
+      (f) =>
+        f.status === 'live' ||
+        (f.date === todayIso && f.status === 'scheduled' && f.utcTs <= now + 30 * 60 * 1000) ||
+        (f.date < todayIso && f.status === 'scheduled')
+    );
+
+    if (forceRefresh && (hasMatchOnTarget || age > 5 * 60 * 1000)) {
+      syncRefreshList.push(club);
+    } else if (hasLiveOrActiveToday && age > 90 * 1000) {
+      syncRefreshList.push(club);
+    } else if (hasMatchOnTarget && isoDate >= todayIso && age > 4 * 60 * 1000) {
+      syncRefreshList.push(club);
+    } else if (age > 45 * 60 * 1000) {
+      bgRefreshList.push(club);
+    }
+  }
+
+  if (syncRefreshList.length > 0) {
+    await refreshClubsBatch(syncRefreshList, leagueCcodeMap, 25);
+  }
+
+  if (bgRefreshList.length > 0 && !backgroundRefreshRunning) {
+    backgroundRefreshRunning = true;
+    refreshClubsBatch(bgRefreshList, leagueCcodeMap, 15)
+      .catch(() => {})
+      .finally(() => {
+        backgroundRefreshRunning = false;
+      });
+  }
+
+  const mappedMatches: any[] = [];
+  const seenMatchIds = new Set<string>();
+  const seenFixtureKeys = new Set<string>();
+
+  for (const club of clubs) {
+    const entry = favoriteScheduleCache.get(club.id);
+    if (!entry) continue;
+
+    for (const fx of entry.fixtures) {
+      if (fx.date !== isoDate) continue;
+      if (fx.id && seenMatchIds.has(fx.id)) continue;
+
+      const normPairKey = `${isoDate}|${[normalizeMatchTeamName(fx.team1), normalizeMatchTeamName(fx.team2)].sort().join('|')}`;
+      if (seenFixtureKeys.has(normPairKey)) continue;
+
+      if (fx.id) seenMatchIds.add(fx.id);
+      seenFixtureKeys.add(normPairKey);
+
+      mappedMatches.push({
+        id: fx.id,
+        round: fx.round,
+        date: fx.date,
+        time: fx.time,
+        utcTime: fx.utcTime,
+        team1: fx.team1,
+        team2: fx.team2,
+        team1Id: fx.team1Id,
+        team2Id: fx.team2Id,
+        score: fx.score,
+        status: fx.status,
+        liveMinute: fx.liveMinute,
+        stadium: fx.stadium,
+        leagueId: fx.leagueId,
+        leagueName: fx.leagueName,
+        countryCcode: fx.countryCcode,
+        fotmobPageUrl: fx.fotmobPageUrl,
+        isCup: fx.isCup,
+      });
+    }
+  }
+
+  return mappedMatches;
+}
+
 export async function scrapeFotMobTodayMatches() {
   const cacheKey = 'fotmob:today-matches';
   const cached = memoryCache.get(cacheKey);
-  if (cached && Date.now() - cached.timestamp < 60 * 1000) { // 1 min cache for live matches
+  if (cached && Date.now() - cached.timestamp < 60 * 1000) {
     return cached.data;
   }
 
-  const url = 'https://www.fotmob.com/pt-BR/matches';
   try {
-    const res = await fetchWithTimeout(url, { headers: HEADERS }, 6000);
-    if (!res.ok) return [];
-
-    const html = await res.text();
-    const nextMatch = html.match(/<script id="__NEXT_DATA__"[^>]*>(.*?)<\/script>/);
-    if (!nextMatch) return [];
-
-    const nextData = JSON.parse(nextMatch[1]);
-    const leagues = nextData.props?.pageProps?.matches?.leagues || [];
-    
-    const liveMatches: any[] = [];
-    for (const l of leagues) {
-      for (const m of (l.matches || [])) {
-        if (isNonMaleProMatch(l.name, m.home?.name, m.away?.name)) {
-          continue;
-        }
-        liveMatches.push({
-          id: m.id,
-          league: l.name,
-          country: l.ccode,
-          home: m.home?.name,
-          away: m.away?.name,
-          score: m.status?.scoreStr || `${m.home?.score ?? 0} - ${m.away?.score ?? 0}`,
-          started: m.status?.started,
-          finished: m.status?.finished,
-          liveMinute: m.status?.liveTime?.short || m.status?.reason?.short,
-          pageUrl: m.pageUrl,
-        });
-      }
-    }
+    const todayStr = getBrasiliaTodayStr();
+    const dayMatches = await scrapeFotMobMatchesByDate(todayStr, false);
+    const liveMatches = (dayMatches || []).map((m: any) => ({
+      id: m.id,
+      league: m.leagueName,
+      country: m.countryCcode,
+      home: m.team1,
+      away: m.team2,
+      score: m.score?.ft ? `${m.score.ft[0]} - ${m.score.ft[1]}` : '0 - 0',
+      started: m.status === 'live' || m.status === 'finished',
+      finished: m.status === 'finished',
+      liveMinute: m.liveMinute,
+      pageUrl: m.fotmobPageUrl,
+    }));
 
     memoryCache.set(cacheKey, { data: liveMatches, timestamp: Date.now() });
     return liveMatches;
   } catch (e) {
-    console.error('[FotMob Scraper] Failed to scrape today matches:', e);
+    console.error('[FotMob Scraper] Failed to build today matches:', e);
     return [];
   }
 }
@@ -1227,8 +1861,8 @@ export async function scrapeFotMobMatchesByDate(dateStr: string, forceRefresh = 
   const hasUnsettledCached =
     Array.isArray(cached?.data) &&
     cached.data.some((m: any) => m.status === 'live' || m.status === 'scheduled' || m.status === 'postponed');
-  const cacheTTL = isPastDate && !hasUnsettledCached ? 12 * 60 * 60 * 1000 : 2.5 * 60 * 1000;
-  if (!forceRefresh && cached && Date.now() - cached.timestamp < cacheTTL) {
+  const cacheTTL = isPastDate && !hasUnsettledCached ? 12 * 60 * 60 * 1000 : 90 * 1000;
+  if (!forceRefresh && cached && Array.isArray(cached.data) && cached.data.length > 0 && Date.now() - cached.timestamp < cacheTTL) {
     return cached.data;
   }
 
@@ -1240,115 +1874,115 @@ export async function scrapeFotMobMatchesByDate(dateStr: string, forceRefresh = 
   const fetchPromise = (async () => {
     const apiPath = `/api/data/matches?date=${cleanDate}&timezone=America%2FSao_Paulo&locale=pt-BR`;
     try {
-      const res = await fetchFotMobApi(apiPath, 6500);
-      if (!res.ok) {
-        if (cached && cached.data) {
-          return cached.data;
-        }
-        return [];
-      }
+      const res = await fetchFotMobApi(apiPath, 5000);
+      if (res.ok) {
+        const data = await res.json();
+        const leagues = data.leagues || [];
 
-      const data = await res.json();
-      const leagues = data.leagues || [];
-      
-      const mappedMatches: any[] = [];
-      const seenMatchIds = new Set<string>();
-      const seenFixtureKeys = new Set<string>();
-      for (const l of leagues) {
-        let leagueName = l.name || 'Liga';
-        const ccode = l.ccode || 'INT';
-        const leagueId = l.id || l.primaryId;
+        const mappedMatches: any[] = [];
+        const seenMatchIds = new Set<string>();
+        const seenFixtureKeys = new Set<string>();
+        for (const l of leagues) {
+          let leagueName = l.name || 'Liga';
+          const ccode = l.ccode || 'INT';
+          const leagueId = l.id || l.primaryId;
 
-        // Disambiguate generic 'Premier League' name for non-English leagues
-        if (leagueName === 'Premier League' && ccode !== 'ENG') {
-          if (ccode === 'RUS') leagueName = 'Russian Premier League';
-          else if (ccode === 'EGY') leagueName = 'Egyptian Premier League';
-          else if (ccode === 'ZAF') leagueName = 'Premier Soccer League';
-          else if (ccode === 'CAN') leagueName = 'Canadian Premier League';
-          else leagueName = `Premier League (${ccode})`;
-        }
-        
-        for (const m of (l.matches || [])) {
-          const matchIdStr = m.id ? String(m.id) : '';
-          if (matchIdStr && seenMatchIds.has(matchIdStr)) {
-            continue;
-          }
+          leagueName = disambiguateLeagueName(leagueName, ccode);
 
-          const status = extractFotMobStatus(m.status);
+          for (const m of l.matches || []) {
+            const matchIdStr = m.id ? String(m.id) : '';
+            if (matchIdStr && seenMatchIds.has(matchIdStr)) {
+              continue;
+            }
 
-          let score = null;
-          if (status !== 'scheduled' && status !== 'cancelled' && status !== 'postponed') {
-            if (m.status?.scoreStr) {
-              const parts = m.status.scoreStr.split(/\s*[-:×x]\s*/);
-              if (parts.length === 2) {
-                const h = parseInt(parts[0], 10);
-                const a = parseInt(parts[1], 10);
+            const status = extractFotMobStatus(m.status);
+
+            let score = null;
+            if (status !== 'scheduled' && status !== 'cancelled' && status !== 'postponed') {
+              if (m.status?.scoreStr) {
+                const parts = m.status.scoreStr.split(/\s*[-:×x]\s*/);
+                if (parts.length === 2) {
+                  const h = parseInt(parts[0], 10);
+                  const a = parseInt(parts[1], 10);
+                  if (!isNaN(h) && !isNaN(a)) {
+                    score = { ft: [h, a] };
+                  }
+                }
+              }
+              if (!score && m.home?.score !== undefined && m.away?.score !== undefined) {
+                const h = Number(m.home.score);
+                const a = Number(m.away.score);
                 if (!isNaN(h) && !isNaN(a)) {
                   score = { ft: [h, a] };
                 }
               }
             }
-            if (!score && m.home?.score !== undefined && m.away?.score !== undefined) {
-              const h = Number(m.home.score);
-              const a = Number(m.away.score);
-              if (!isNaN(h) && !isNaN(a)) {
-                score = { ft: [h, a] };
-              }
+
+            // Convert official utcTime strictly to America/Sao_Paulo (GMT-3)
+            const brDateTime = formatUtcToBrasiliaDateTime(m.status?.utcTime);
+            if (brDateTime?.date && brDateTime.date !== isoDate) {
+              continue;
             }
+
+            let time = brDateTime?.time || '16:00';
+            if (!brDateTime && m.time) {
+              const parts = String(m.time).split(' ');
+              time = parts.length > 1 ? parts[1] : String(m.time);
+            }
+
+            const team1Name = m.home?.longName || m.home?.name || 'Time Mandante';
+            const team2Name = m.away?.longName || m.away?.name || 'Time Visitante';
+
+            if (isNonMaleProMatch(leagueName, team1Name, team2Name)) {
+              continue;
+            }
+
+            const normPairKey = `${isoDate}|${[normalizeMatchTeamName(team1Name), normalizeMatchTeamName(team2Name)].sort().join('|')}`;
+            if (seenFixtureKeys.has(normPairKey)) {
+              continue;
+            }
+            seenFixtureKeys.add(normPairKey);
+            if (matchIdStr) seenMatchIds.add(matchIdStr);
+
+            mappedMatches.push({
+              id: matchIdStr || `${isoDate}-${team1Name}-${team2Name}`,
+              round: m.roundName || m.tournamentStage || m.status?.reason?.short || 'Rodada',
+              date: isoDate,
+              time,
+              utcTime: m.status?.utcTime || undefined,
+              team1: team1Name,
+              team2: team2Name,
+              team1Id: m.home?.id,
+              team2Id: m.away?.id,
+              score,
+              status,
+              liveMinute: m.status?.liveTime?.short || (m.status?.reason?.short !== 'FT' ? m.status?.reason?.short : undefined),
+              stadium: m.status?.stadium || undefined,
+              leagueId,
+              leagueName,
+              countryCcode: ccode,
+              fotmobPageUrl: m.pageUrl,
+              isCup: isCupCompetition(leagueName, leagueId),
+            });
           }
+        }
 
-          // Convert official utcTime strictly to America/Sao_Paulo (GMT-3)
-          const brDateTime = formatUtcToBrasiliaDateTime(m.status?.utcTime);
-          if (brDateTime?.date && brDateTime.date !== isoDate) {
-            // Strictly exclude matches whose real Brasília date differs from the queried date
-            continue;
-          }
-
-          let time = brDateTime?.time || '16:00';
-          if (!brDateTime && m.time) {
-            const parts = String(m.time).split(' ');
-            time = parts.length > 1 ? parts[1] : String(m.time);
-          }
-
-          const team1Name = m.home?.longName || m.home?.name || 'Time Mandante';
-          const team2Name = m.away?.longName || m.away?.name || 'Time Visitante';
-
-          if (isNonMaleProMatch(leagueName, team1Name, team2Name)) {
-            continue;
-          }
-
-          const normPairKey = `${isoDate}|${[normalizeMatchTeamName(team1Name), normalizeMatchTeamName(team2Name)].sort().join('|')}`;
-          if (seenFixtureKeys.has(normPairKey)) {
-            continue;
-          }
-          seenFixtureKeys.add(normPairKey);
-          if (matchIdStr) seenMatchIds.add(matchIdStr);
-
-          mappedMatches.push({
-            id: matchIdStr || `${isoDate}-${team1Name}-${team2Name}`,
-            round: m.roundName || m.tournamentStage || m.status?.reason?.short || 'Rodada',
-            date: isoDate,
-            time,
-            utcTime: m.status?.utcTime || undefined,
-            team1: team1Name,
-            team2: team2Name,
-            team1Id: m.home?.id,
-            team2Id: m.away?.id,
-            score,
-            status,
-            liveMinute: m.status?.liveTime?.short || (m.status?.reason?.short !== 'FT' ? m.status?.reason?.short : undefined),
-            stadium: m.status?.stadium || undefined,
-            leagueId,
-            leagueName,
-            countryCcode: ccode,
-            fotmobPageUrl: m.pageUrl,
-            isCup: isCupCompetition(leagueName, leagueId),
-          });
+        if (mappedMatches.length > 0) {
+          memoryCache.set(cacheKey, { data: mappedMatches, timestamp: Date.now() });
+          return mappedMatches;
         }
       }
+    } catch {
+      // Fall through to favorite-clubs SSR schedule aggregator
+    }
 
-      memoryCache.set(cacheKey, { data: mappedMatches, timestamp: Date.now() });
-      return mappedMatches;
+    // Fallback: Synthesize complete schedule for this date directly from favorite clubs' FotMob team fixture pages
+    try {
+      const aggMatches = await getMatchesFromFavoriteClubs(isoDate, forceRefresh);
+      if (aggMatches.length > 0) {
+        memoryCache.set(cacheKey, { data: aggMatches, timestamp: Date.now() });
+      }
+      return aggMatches;
     } catch (err) {
       if (cached && cached.data) {
         return cached.data;
@@ -1368,7 +2002,6 @@ export async function scrapeFotMobMatchesByDate(dateStr: string, forceRefresh = 
     }
   }
 }
-
 
 export async function scrapeFotMobMatchById(matchId: string, forceRefresh = false): Promise<any | null> {
   const cleanId = String(matchId || '').trim();
@@ -1392,65 +2025,151 @@ export async function scrapeFotMobMatchById(matchId: string, forceRefresh = fals
   const fetchPromise = (async () => {
     const apiPath = `/api/data/matchDetails?matchId=${cleanId}`;
     try {
-      const res = await fetchFotMobApi(apiPath, 7000);
-      if (!res.ok) {
-        return cached?.data || null;
-      }
+      const res = await fetchFotMobApi(apiPath, 5000);
+      if (res.ok) {
+        const data = await res.json();
+        const header = data?.header || {};
+        const general = data?.general || {};
+        const st = header.status || {};
+        const teams = Array.isArray(header.teams) ? header.teams : [];
+        const home = teams[0] || general.homeTeam || {};
+        const away = teams[1] || general.awayTeam || {};
 
-      const data = await res.json();
-      const header = data?.header || {};
-      const general = data?.general || {};
-      const st = header.status || {};
-      const teams = Array.isArray(header.teams) ? header.teams : [];
-      const home = teams[0] || general.homeTeam || {};
-      const away = teams[1] || general.awayTeam || {};
+        const status = extractFotMobStatus(st);
 
-      const status = extractFotMobStatus(st);
-
-      let score: { ft: [number, number] } | null = null;
-      if (status === 'live' || status === 'finished') {
-        if (typeof st?.scoreStr === 'string') {
-          const parts = st.scoreStr.split(/\s*[-:×x]\s*/);
-          if (parts.length === 2) {
-            const h = parseInt(parts[0], 10);
-            const a = parseInt(parts[1], 10);
-            if (!isNaN(h) && !isNaN(a)) {
-              score = { ft: [h, a] };
+        let score: { ft: [number, number] } | null = null;
+        if (status === 'live' || status === 'finished') {
+          if (typeof st?.scoreStr === 'string') {
+            const parts = st.scoreStr.split(/\s*[-:×x]\s*/);
+            if (parts.length === 2) {
+              const h = parseInt(parts[0], 10);
+              const a = parseInt(parts[1], 10);
+              if (!isNaN(h) && !isNaN(a)) {
+                score = { ft: [h, a] };
+              }
             }
           }
+          if (!score && typeof home?.score === 'number' && typeof away?.score === 'number') {
+            score = { ft: [Number(home.score), Number(away.score)] };
+          }
         }
-        if (!score && typeof home?.score === 'number' && typeof away?.score === 'number') {
-          score = { ft: [Number(home.score), Number(away.score)] };
+
+        const utcTime = st?.utcTime || general?.matchTimeUTCDate;
+        const brDateTime = formatUtcToBrasiliaDateTime(utcTime);
+        const date = brDateTime?.date || '';
+        const time = brDateTime?.time || '16:00';
+
+        const mapped = {
+          id: cleanId,
+          date,
+          time,
+          utcTime: utcTime || undefined,
+          team1: home?.name || 'Time Mandante',
+          team2: away?.name || 'Time Visitante',
+          team1Id: home?.id ? Number(home.id) : undefined,
+          team2Id: away?.id ? Number(away.id) : undefined,
+          score,
+          status,
+          liveMinute: st?.liveTime?.short || undefined,
+          leagueId: general?.leagueId ? Number(general.leagueId) : undefined,
+          leagueName: general?.leagueName || 'Liga',
+          round: general?.matchRound ? String(general.matchRound) : undefined,
+        };
+
+        memoryCache.set(cacheKey, { data: mapped, timestamp: Date.now() });
+        return mapped;
+      }
+    } catch {
+      // Fall through to HTML / schedule lookup
+    }
+
+    // Fallback: Look up match in favoriteScheduleCache & scrape HTML page if available
+    const indexed = scheduleMatchIndexById.get(cleanId);
+    if (indexed) {
+      if (
+        indexed.fotmobPageUrl &&
+        (forceRefresh || (indexed.status !== 'finished' && indexed.status !== 'cancelled'))
+      ) {
+        try {
+          const cleanPath = indexed.fotmobPageUrl.startsWith('/')
+            ? indexed.fotmobPageUrl
+            : `/${indexed.fotmobPageUrl}`;
+          const htmlRes = await fetchWithTimeout(`https://www.fotmob.com/pt-BR${cleanPath}`, { headers: HEADERS }, 5500);
+          if (htmlRes.ok) {
+            const html = await htmlRes.text();
+            const nd = html.match(/<script id="__NEXT_DATA__"[^>]*>(.*?)<\/script>/);
+            if (nd?.[1]) {
+              const j = JSON.parse(nd[1]);
+              const pp = j.props?.pageProps;
+              const header = pp?.header || {};
+              const general = pp?.general || {};
+              const st = header.status || {};
+              const teams = Array.isArray(header.teams) ? header.teams : [];
+              const home = teams[0] || general.homeTeam || {};
+              const away = teams[1] || general.awayTeam || {};
+              const status = extractFotMobStatus(st);
+              let score: { ft: [number, number] } | null = null;
+              if (status === 'live' || status === 'finished') {
+                if (typeof st?.scoreStr === 'string') {
+                  const parts = st.scoreStr.split(/\s*[-:×x]\s*/);
+                  if (parts.length === 2) {
+                    const h = parseInt(parts[0], 10);
+                    const a = parseInt(parts[1], 10);
+                    if (!isNaN(h) && !isNaN(a)) score = { ft: [h, a] };
+                  }
+                }
+                if (!score && typeof home?.score === 'number' && typeof away?.score === 'number') {
+                  score = { ft: [Number(home.score), Number(away.score)] };
+                }
+              }
+              const utcTime = st?.utcTime || general?.matchTimeUTCDate || indexed.utcTime;
+              const brDateTime = formatUtcToBrasiliaDateTime(utcTime);
+              const mapped = {
+                id: cleanId,
+                date: brDateTime?.date || indexed.date,
+                time: brDateTime?.time || indexed.time,
+                utcTime,
+                team1: home?.name || indexed.team1,
+                team2: away?.name || indexed.team2,
+                team1Id: home?.id ? Number(home.id) : indexed.team1Id,
+                team2Id: away?.id ? Number(away.id) : indexed.team2Id,
+                score,
+                status,
+                liveMinute: st?.liveTime?.short || indexed.liveMinute,
+                leagueId: general?.leagueId ? Number(general.leagueId) : indexed.leagueId,
+                leagueName: general?.leagueName || indexed.leagueName,
+                round: general?.matchRound ? String(general.matchRound) : indexed.round,
+              };
+              memoryCache.set(cacheKey, { data: mapped, timestamp: Date.now() });
+              return mapped;
+            }
+          }
+        } catch {
+          // Fall back to indexed entry
         }
       }
 
-      const utcTime = st?.utcTime || general?.matchTimeUTCDate;
-      const brDateTime = formatUtcToBrasiliaDateTime(utcTime);
-      const date = brDateTime?.date || '';
-      const time = brDateTime?.time || '16:00';
-
-      const mapped = {
+      const fallbackMapped = {
         id: cleanId,
-        date,
-        time,
-        utcTime: utcTime || undefined,
-        team1: home?.name || 'Time Mandante',
-        team2: away?.name || 'Time Visitante',
-        team1Id: home?.id ? Number(home.id) : undefined,
-        team2Id: away?.id ? Number(away.id) : undefined,
-        score,
-        status,
-        liveMinute: st?.liveTime?.short || undefined,
-        leagueId: general?.leagueId ? Number(general.leagueId) : undefined,
-        leagueName: general?.leagueName || 'Liga',
-        round: general?.matchRound ? String(general.matchRound) : undefined,
+        date: indexed.date,
+        time: indexed.time,
+        utcTime: indexed.utcTime,
+        team1: indexed.team1,
+        team2: indexed.team2,
+        team1Id: indexed.team1Id,
+        team2Id: indexed.team2Id,
+        score: indexed.score,
+        status: indexed.status,
+        liveMinute: indexed.liveMinute,
+        leagueId: indexed.leagueId,
+        leagueName: indexed.leagueName,
+        round: indexed.round,
       };
-
-      memoryCache.set(cacheKey, { data: mapped, timestamp: Date.now() });
-      return mapped;
-    } catch {
-      return cached?.data || null;
+      memoryCache.set(cacheKey, { data: fallbackMapped, timestamp: Date.now() });
+      return fallbackMapped;
     }
+
+    return cached?.data || null;
   })();
 
   inFlightRequests.set(cacheKey, fetchPromise);
