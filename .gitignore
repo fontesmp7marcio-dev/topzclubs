@@ -8,3 +8,5 @@ coverage/
 !.env.example
 .aistudio/
 server/autoBetState.json
+server/.cache-sidebar-method-status.json
+public/assets/aistudio/

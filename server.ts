@@ -4,7 +4,6 @@ dotenv.config();
 import express from 'express';
 import path from 'path';
 import fs from 'fs';
-import { createServer as createViteServer } from 'vite';
 import { GoogleGenAI } from '@google/genai';
 import {
   scrapeFotMobAllLeagues,
@@ -14,6 +13,7 @@ import {
   scrapeFotMobMatchesByDate,
   scrapeFotMobTeamFixtures,
   searchFotMobTeam,
+  getSidebarMethodStatus,
 } from './server/fotmobScraper';
 import { apwinRouter } from './server/apwinAnalyzer';
 import { checkBatchMatchesAvailability } from './server/oddsChecker';
@@ -43,7 +43,7 @@ import { syncPendingBetsInBackground } from './server/betSyncService';
 import { getBrasiliaTodayStr } from './src/utils/dateUtils';
 
 const app = express();
-const PORT = 3000;
+const PORT = Number(process.env.DEFAULT_APP_PORT) || 3000;
 
 app.use(express.json());
 
@@ -677,6 +677,17 @@ app.get('/api/fotmob/all-leagues', async (req, res) => {
   }
 });
 
+// API: Sidebar 94-country method status (checks 1st division of each country for upcoming individual <2 goals method matches)
+app.get('/api/fotmob/sidebar-method-status', async (req, res) => {
+  try {
+    const force = req.query.refresh === 'true';
+    const status = await getSidebarMethodStatus(force);
+    res.json(status);
+  } catch (error: any) {
+    res.status(500).json({ error: 'Erro ao verificar status do método nas ligas' });
+  }
+});
+
 // API: Scrape FotMob League
 app.get('/api/fotmob/league/:id', async (req, res) => {
   const leagueId = parseInt(req.params.id);
@@ -1067,7 +1078,13 @@ Retorne ESTRITAMENTE um objeto JSON válido (sem tags markdown de código) com o
 
 // Vite & Static file serving
 async function startServer() {
-  if (process.env.NODE_ENV !== 'production') {
+  const isBundledCjs =
+    (typeof __filename !== 'undefined' && __filename.endsWith('.cjs')) ||
+    Boolean(process.argv[1] && process.argv[1].endsWith('.cjs'));
+  const isProduction = process.env.NODE_ENV === 'production' || isBundledCjs;
+
+  if (!isProduction) {
+    const { createServer: createViteServer } = await import('vite');
     const vite = await createViteServer({
       server: { middlewareMode: true },
       appType: 'spa',
@@ -1075,9 +1092,39 @@ async function startServer() {
     });
     app.use(vite.middlewares);
   } else {
-    const distPath = path.join(process.cwd(), 'dist');
-    app.use(express.static(distPath));
+    const cwdDist = path.join(process.cwd(), 'dist');
+    const dirDist =
+      typeof __dirname !== 'undefined'
+        ? __dirname
+        : process.argv[1]
+        ? path.dirname(path.resolve(process.argv[1]))
+        : cwdDist;
+    const distPath = fs.existsSync(path.join(cwdDist, 'index.html')) ? cwdDist : dirDist;
+
+    app.use(
+      express.static(distPath, {
+        setHeaders: (res, filePath) => {
+          if (
+            filePath.endsWith('index.html') ||
+            filePath.endsWith('sw.js') ||
+            filePath.endsWith('sw-push.js') ||
+            filePath.endsWith('registerSW.js') ||
+            filePath.endsWith('manifest.json') ||
+            filePath.endsWith('manifest.webmanifest')
+          ) {
+            res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
+          }
+        },
+      })
+    );
     app.get('*', (req, res) => {
+      if (req.path.startsWith('/api/')) {
+        return res.status(404).json({ success: false, error: 'Endpoint não encontrado' });
+      }
+      if (req.path.startsWith('/assets/')) {
+        return res.status(404).end();
+      }
+      res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
       res.sendFile(path.join(distPath, 'index.html'));
     });
   }
@@ -1091,6 +1138,9 @@ async function startServer() {
       const today = getBrasiliaTodayStr();
       scrapeFotMobMatchesByDate(today).then(() => {
         console.log(`[Cache Pre-warm] Pre-cached matches for ${today} in RAM.`);
+        setTimeout(() => {
+          getSidebarMethodStatus(false).catch(() => {});
+        }, 1500);
       }).catch(() => {});
       fetchSharedFavorites().catch(() => {});
     } catch {

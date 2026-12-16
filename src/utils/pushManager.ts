@@ -15,6 +15,11 @@ export async function registerPushServiceWorker(): Promise<ServiceWorkerRegistra
     return null;
   }
   try {
+    const existing = await navigator.serviceWorker.getRegistration('/');
+    if (existing && (existing.active || existing.installing || existing.waiting)) {
+      await navigator.serviceWorker.ready;
+      return existing;
+    }
     const registration = await navigator.serviceWorker.register('/sw-push.js', { scope: '/' });
     await navigator.serviceWorker.ready;
     return registration;

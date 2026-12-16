@@ -1,4 +1,4 @@
-import React, { useState, useMemo, useDeferredValue } from 'react';
+import React, { useState, useMemo, useDeferredValue, useEffect } from 'react';
 import { Trophy, ChevronDown, ChevronRight, Search, Globe, Flame, Star, Award, Shield } from 'lucide-react';
 import { LeagueOption, FotMobAllLeaguesData, FotMobLeagueItem } from '../types';
 import { CountryFlag } from './CountryFlag';
@@ -124,12 +124,23 @@ const PRINCIPAIS_LIGAS = [
   },
 ];
 
+interface LeagueMethodBadgeInfo {
+  ccode: string;
+  leagueId: number;
+  leagueName: string;
+  round: string | null;
+  count: number;
+  hasMethodMatches: boolean;
+}
+
 interface CountryAccordionItemProps {
   country: any;
   isExpanded: boolean;
   onToggle: (code: string) => void;
   onSelect: (subLeague: any, countryName: string, ccode?: string) => void;
   selectedLeagueFotmobId?: number;
+  countryMethodInfo?: LeagueMethodBadgeInfo;
+  byLeagueId?: Record<number, LeagueMethodBadgeInfo>;
 }
 
 const CountryAccordionItem = React.memo<CountryAccordionItemProps>(({
@@ -138,8 +149,18 @@ const CountryAccordionItem = React.memo<CountryAccordionItemProps>(({
   onToggle,
   onSelect,
   selectedLeagueFotmobId,
+  countryMethodInfo,
+  byLeagueId = {},
 }) => {
   const code = country.ccode || country.name;
+  const matchedSubInfo = (country.leagues || []).find((l: any) => byLeagueId[l.id]?.hasMethodMatches);
+  const effectiveInfo = countryMethodInfo?.hasMethodMatches
+    ? countryMethodInfo
+    : matchedSubInfo
+    ? byLeagueId[matchedSubInfo.id]
+    : undefined;
+  const hasMethodMatches = Boolean(effectiveInfo?.hasMethodMatches);
+
   return (
     <div className="flex flex-col">
       <button
@@ -149,16 +170,24 @@ const CountryAccordionItem = React.memo<CountryAccordionItemProps>(({
       >
         <div className="flex items-center gap-2.5 truncate">
           <div className="w-4 h-4 rounded-full overflow-hidden flex items-center justify-center shrink-0 bg-zinc-800 border border-zinc-700/50">
-            <CountryFlag ccode={country.ccode} name={country.name} size={16} />
+            <CountryFlag ccode={country.ccode} countryName={country.localizedName || country.name} size={16} />
           </div>
           <span className="truncate">{country.localizedName || country.name}</span>
         </div>
-        
-        <ChevronRight
-          className={`w-3.5 h-3.5 text-zinc-500 group-hover:text-zinc-300 transition-transform duration-150 ${
-            isExpanded ? 'rotate-90' : ''
-          }`}
-        />
+
+        <div className="flex items-center gap-1.5 shrink-0">
+          {hasMethodMatches && (
+            <span
+              className="w-2 h-2 rounded-full bg-amber-400 shadow-[0_0_5px_rgba(251,191,36,0.6)]"
+              title={`${effectiveInfo?.leagueName || '1ª Divisão'}: ${effectiveInfo?.count} jogo(s) no método (${effectiveInfo?.round || 'Próxima rodada'})`}
+            />
+          )}
+          <ChevronRight
+            className={`w-3.5 h-3.5 text-zinc-500 group-hover:text-zinc-300 transition-transform duration-150 ${
+              isExpanded ? 'rotate-90' : ''
+            }`}
+          />
+        </div>
       </button>
 
       {/* Sub-leagues list */}
@@ -166,18 +195,25 @@ const CountryAccordionItem = React.memo<CountryAccordionItemProps>(({
         <div className="pl-7 pr-1 py-1 flex flex-col gap-0.5 border-l border-zinc-800 ml-4 my-0.5">
           {(country.leagues || []).map((subLeague: any) => {
             const isSubSelected = selectedLeagueFotmobId === subLeague.id;
+            const subInfo = byLeagueId[subLeague.id];
             return (
               <button
                 key={subLeague.id}
                 id={`btn-subleague-${subLeague.id}`}
-                onClick={() => onSelect(subLeague, country.name, country.ccode)}
-                className={`w-full text-left px-2 py-1 rounded text-[11px] truncate transition-colors cursor-pointer ${
+                onClick={() => onSelect(subLeague, country.localizedName || country.name, country.ccode)}
+                className={`w-full flex items-center justify-between gap-2 text-left px-2 py-1 rounded text-[11px] transition-colors cursor-pointer ${
                   isSubSelected
                     ? 'bg-[#222222] text-emerald-400 font-semibold'
                     : 'text-zinc-400 hover:text-white hover:bg-[#1a1a1a]'
                 }`}
               >
-                {subLeague.localizedName || subLeague.name}
+                <span className="truncate">{subLeague.localizedName || subLeague.name}</span>
+                {subInfo?.hasMethodMatches && (
+                  <span
+                    className="w-1.5 h-1.5 rounded-full bg-amber-400 shrink-0"
+                    title={`${subInfo.count} jogo(s) no método`}
+                  />
+                )}
               </button>
             );
           })}
@@ -204,6 +240,41 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = React.memo(({
     ITA: false,
   });
   const [isAllLeaguesCollapsed, setIsAllLeaguesCollapsed] = useState(false);
+  const [sidebarMethodStatus, setSidebarMethodStatus] = useState<{
+    byCountry: Record<string, LeagueMethodBadgeInfo>;
+    byLeagueId: Record<number, LeagueMethodBadgeInfo>;
+  }>({ byCountry: {}, byLeagueId: {} });
+
+  useEffect(() => {
+    let cancelled = false;
+    let pollTimer: ReturnType<typeof setTimeout> | null = null;
+    let attempts = 0;
+
+    const loadStatus = async () => {
+      try {
+        const res = await fetch('/api/fotmob/sidebar-method-status');
+        if (!res.ok || cancelled) return;
+        const data = await res.json();
+        if (cancelled || !data) return;
+        setSidebarMethodStatus({
+          byCountry: data.byCountry || {},
+          byLeagueId: data.byLeagueId || {},
+        });
+        if (data.isScanning && attempts < 10) {
+          attempts++;
+          pollTimer = setTimeout(loadStatus, 3000);
+        }
+      } catch {
+        // Non-fatal
+      }
+    };
+
+    loadStatus();
+    return () => {
+      cancelled = true;
+      if (pollTimer) clearTimeout(pollTimer);
+    };
+  }, [selectedLeague?.fotmobId]);
 
   const toggleCountry = React.useCallback((code: string) => {
     setExpandedCountries((prev) => ({
@@ -233,18 +304,19 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = React.memo(({
     if (onCloseMobile) onCloseMobile();
   }, [onSelectLeague, onCloseMobile]);
 
-  // Fallback / curated countries if API is loading
+  // Fallback / curated countries if API is loading (using verified FotMob IDs)
   const fallbackCountries = useMemo(() => [
     {
       ccode: 'BRA',
       name: 'Brasil',
       flag: '🇧🇷',
       leagues: [
-        { id: 268, name: 'Série A', slug: 'brasileirao-serie-a' },
-        { id: 269, name: 'Série B', slug: 'brasileirao-serie-b' },
-        { id: 325, name: 'Copa do Brasil', slug: 'copa-do-brasil' },
-        { id: 10214, name: 'Campeonato Paulista', slug: 'paulista' },
-        { id: 10215, name: 'Campeonato Carioca', slug: 'carioca' },
+        { id: 268, name: 'Série A', slug: 'serie', pageUrl: '/leagues/268/overview/serie' },
+        { id: 8814, name: 'Série B', slug: 'serie-b', pageUrl: '/leagues/8814/overview/serie-b' },
+        { id: 8971, name: 'Série C', slug: 'serie-c', pageUrl: '/leagues/8971/overview/serie-c' },
+        { id: 9067, name: 'Copa do Brasil', slug: 'copa-do-brasil', pageUrl: '/leagues/9067/overview/copa-do-brasil' },
+        { id: 10244, name: 'Paulista A1', slug: 'paulista-a1', pageUrl: '/leagues/10244/overview/paulista-a1' },
+        { id: 10272, name: 'Carioca', slug: 'carioca', pageUrl: '/leagues/10272/overview/carioca' },
       ],
     },
     {
@@ -252,11 +324,11 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = React.memo(({
       name: 'Internacional',
       flag: '🌐',
       leagues: [
-        { id: 42, name: 'UEFA Champions League', slug: 'champions-league' },
-        { id: 73, name: 'UEFA Europa League', slug: 'europa-league' },
-        { id: 77, name: 'Campeonato do Mundo FIFA', slug: 'fifa-world-cup' },
-        { id: 265, name: 'Copa Libertadores', slug: 'copa-libertadores' },
-        { id: 266, name: 'Copa Sul-Americana', slug: 'copa-sudamericana' },
+        { id: 42, name: 'UEFA Champions League', slug: 'champions-league', pageUrl: '/leagues/42/overview/champions-league' },
+        { id: 73, name: 'UEFA Europa League', slug: 'europa-league', pageUrl: '/leagues/73/overview/europa-league' },
+        { id: 77, name: 'Campeonato do Mundo FIFA', slug: 'world-cup', pageUrl: '/leagues/77/overview/world-cup' },
+        { id: 45, name: 'Copa Libertadores', slug: 'copa-libertadores', pageUrl: '/leagues/45/overview/copa-libertadores' },
+        { id: 299, name: 'Copa Sul-Americana', slug: 'copa-sudamericana', pageUrl: '/leagues/299/overview/copa-sudamericana' },
       ],
     },
     {
@@ -264,10 +336,10 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = React.memo(({
       name: 'Espanha',
       flag: '🇪🇸',
       leagues: [
-        { id: 87, name: 'LaLiga EA Sports', slug: 'laliga' },
-        { id: 140, name: 'LaLiga Hypermotion (2ª)', slug: 'laliga-2' },
-        { id: 138, name: 'Copa del Rey', slug: 'copa-del-rey' },
-        { id: 139, name: 'Supercopa da Espanha', slug: 'supercopa-de-espana' },
+        { id: 87, name: 'LaLiga', slug: 'laliga', pageUrl: '/leagues/87/overview/laliga' },
+        { id: 140, name: 'LaLiga 2', slug: 'laliga2', pageUrl: '/leagues/140/overview/laliga2' },
+        { id: 138, name: 'Copa del Rey', slug: 'copa-del-rey', pageUrl: '/leagues/138/overview/copa-del-rey' },
+        { id: 139, name: 'Supercopa da Espanha', slug: 'super-cup', pageUrl: '/leagues/139/overview/super-cup' },
       ],
     },
     {
@@ -275,10 +347,10 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = React.memo(({
       name: 'Inglaterra',
       flag: '🏴󠁧󠁢󠁥󠁮󠁧󠁿',
       leagues: [
-        { id: 47, name: 'Premier League', slug: 'premier-league' },
-        { id: 48, name: 'Championship', slug: 'championship' },
-        { id: 132, name: 'FA Cup', slug: 'fa-cup' },
-        { id: 133, name: 'EFL Cup (Carabao Cup)', slug: 'efl-cup' },
+        { id: 47, name: 'Premier League', slug: 'premier-league', pageUrl: '/leagues/47/overview/premier-league' },
+        { id: 48, name: 'Championship', slug: 'championship', pageUrl: '/leagues/48/overview/championship' },
+        { id: 132, name: 'FA Cup', slug: 'fa-cup', pageUrl: '/leagues/132/overview/fa-cup' },
+        { id: 133, name: 'EFL Cup', slug: 'efl-cup', pageUrl: '/leagues/133/overview/efl-cup' },
       ],
     },
     {
@@ -286,9 +358,9 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = React.memo(({
       name: 'Alemanha',
       flag: '🇩🇪',
       leagues: [
-        { id: 54, name: 'Bundesliga', slug: 'bundesliga' },
-        { id: 146, name: '2. Bundesliga', slug: '2-bundesliga' },
-        { id: 209, name: 'DFB Pokal', slug: 'dfb-pokal' },
+        { id: 54, name: 'Bundesliga', slug: 'bundesliga', pageUrl: '/leagues/54/overview/bundesliga' },
+        { id: 146, name: '2. Bundesliga', slug: '2-bundesliga', pageUrl: '/leagues/146/overview/2-bundesliga' },
+        { id: 209, name: 'DFB Pokal', slug: 'dfb-pokal', pageUrl: '/leagues/209/overview/dfb-pokal' },
       ],
     },
     {
@@ -296,9 +368,9 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = React.memo(({
       name: 'Itália',
       flag: '🇮🇹',
       leagues: [
-        { id: 55, name: 'Serie A', slug: 'serie-a' },
-        { id: 56, name: 'Serie B', slug: 'serie-b' },
-        { id: 141, name: 'Coppa Italia', slug: 'coppa-italia' },
+        { id: 55, name: 'Serie A', slug: 'serie', pageUrl: '/leagues/55/overview/serie' },
+        { id: 86, name: 'Serie B', slug: 'serie-b', pageUrl: '/leagues/86/overview/serie-b' },
+        { id: 141, name: 'Coppa Italia', slug: 'coppa-italia', pageUrl: '/leagues/141/overview/coppa-italia' },
       ],
     },
     {
@@ -306,18 +378,17 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = React.memo(({
       name: 'França',
       flag: '🇫🇷',
       leagues: [
-        { id: 53, name: 'Ligue 1', slug: 'ligue-1' },
-        { id: 110, name: 'Ligue 2', slug: 'ligue-2' },
-        { id: 142, name: 'Coupe de France', slug: 'coupe-de-france' },
+        { id: 53, name: 'Ligue 1', slug: 'ligue-1', pageUrl: '/leagues/53/overview/ligue-1' },
+        { id: 110, name: 'Ligue 2', slug: 'ligue-2', pageUrl: '/leagues/110/overview/ligue-2' },
+        { id: 134, name: 'Coupe de France', slug: 'coupe-de-france', pageUrl: '/leagues/134/overview/coupe-de-france' },
       ],
     },
     {
-      ccode: 'SAU',
+      ccode: 'KSA',
       name: 'Arábia Saudita',
       flag: '🇸🇦',
       leagues: [
-        { id: 955, name: 'Saudi Pro League', slug: 'saudi-pro-league' },
-        { id: 956, name: 'King Cup', slug: 'king-cup' },
+        { id: 536, name: 'Saudi Pro League', slug: 'saudi-pro-league', pageUrl: '/leagues/536/overview/saudi-pro-league' },
       ],
     },
     {
@@ -325,8 +396,7 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = React.memo(({
       name: 'Argentina',
       flag: '🇦🇷',
       leagues: [
-        { id: 112, name: 'Liga Profesional', slug: 'liga-profesional' },
-        { id: 267, name: 'Copa Argentina', slug: 'copa-argentina' },
+        { id: 112, name: 'Liga Profesional', slug: 'liga-profesional', pageUrl: '/leagues/112/overview/liga-profesional' },
       ],
     },
     {
@@ -334,32 +404,51 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = React.memo(({
       name: 'Portugal',
       flag: '🇵🇹',
       leagues: [
-        { id: 61, name: 'Liga Portugal Betclic', slug: 'primeira-liga' },
-        { id: 143, name: 'Taça de Portugal', slug: 'taca-de-portugal' },
+        { id: 61, name: 'Liga Portugal', slug: 'liga-portugal', pageUrl: '/leagues/61/overview/liga-portugal' },
       ],
     },
   ], []);
 
-  // Filtered countries list (using deferredFilter for smooth input typing)
+  // Filtered countries list (using deferredFilter for smooth input typing), including International + all 94 countries
   const countriesToDisplay = useMemo(() => {
-    if (allLeaguesData?.countries && allLeaguesData.countries.length > 0) {
-      if (!deferredFilter.trim()) return allLeaguesData.countries;
-      const lower = deferredFilter.toLowerCase();
-      return allLeaguesData.countries.filter(
-        (c) =>
-          c.name.toLowerCase().includes(lower) ||
-          c.localizedName?.toLowerCase().includes(lower) ||
-          c.leagues?.some((l) => l.name.toLowerCase().includes(lower))
-      );
-    }
+    const baseList =
+      allLeaguesData?.countries && allLeaguesData.countries.length > 0
+        ? [
+            ...(allLeaguesData.international || []).map((intl) => ({
+              ...intl,
+              ccode: intl.ccode || 'INT',
+              localizedName: intl.localizedName || 'Internacional',
+            })),
+            ...allLeaguesData.countries,
+          ]
+        : fallbackCountries;
 
-    if (!deferredFilter.trim()) return fallbackCountries;
-    const lower = deferredFilter.toLowerCase();
-    return fallbackCountries.filter(
-      (c) =>
-        c.name.toLowerCase().includes(lower) ||
-        c.leagues.some((l) => l.name.toLowerCase().includes(lower))
-    );
+    const lower = deferredFilter.trim().toLowerCase();
+    if (!lower) return baseList;
+
+    const result: any[] = [];
+    for (const c of baseList as any[]) {
+      const countryMatch =
+        (c.name || '').toLowerCase().includes(lower) ||
+        (c.localizedName || '').toLowerCase().includes(lower) ||
+        (c.ccode || '').toLowerCase().includes(lower);
+
+      const matchingLeagues = (c.leagues || []).filter(
+        (l: any) =>
+          (l.name || '').toLowerCase().includes(lower) ||
+          (l.localizedName || '').toLowerCase().includes(lower)
+      );
+
+      if (countryMatch) {
+        result.push(c);
+      } else if (matchingLeagues.length > 0) {
+        result.push({
+          ...c,
+          leagues: matchingLeagues,
+        });
+      }
+    }
+    return result;
   }, [allLeaguesData, fallbackCountries, deferredFilter]);
 
   return (
@@ -401,7 +490,7 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = React.memo(({
             <div className="flex flex-col gap-0.5 max-h-[calc(100vh-180px)] min-h-[480px] overflow-y-auto pr-1">
               {countriesToDisplay.map((country: any) => {
                 const code = country.ccode || country.name;
-                const isExpanded = !!expandedCountries[code];
+                const isExpanded = !!expandedCountries[code] || Boolean(deferredFilter.trim());
                 return (
                   <CountryAccordionItem
                     key={code}
@@ -410,6 +499,8 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = React.memo(({
                     onToggle={toggleCountry}
                     onSelect={handleSelect}
                     selectedLeagueFotmobId={selectedLeague?.fotmobId}
+                    countryMethodInfo={sidebarMethodStatus.byCountry[country.ccode]}
+                    byLeagueId={sidebarMethodStatus.byLeagueId}
                   />
                 );
               })}

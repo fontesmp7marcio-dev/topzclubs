@@ -116,6 +116,10 @@ export interface LeagueData {
   name: string;
   matches: Match[];
   officialStandings?: StandingItem[];
+  subTables?: Array<{
+    groupName: string;
+    standings: StandingItem[];
+  }>;
 }
 
 export interface StandingItem {

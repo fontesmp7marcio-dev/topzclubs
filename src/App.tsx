@@ -37,6 +37,7 @@ export default function App() {
   const [isDateMatchesLoading, setIsDateMatchesLoading] = useState<boolean>(false);
   const [allLeaguesData, setAllLeaguesData] = useState<FotMobAllLeaguesData | null>(null);
   const [isLoading, setIsLoading] = useState<boolean>(false);
+  const [isLoadingLeagueForms, setIsLoadingLeagueForms] = useState<boolean>(false);
   const [searchQuery, setSearchQuery] = useState<string>('');
   const [activeNavTab, setActiveNavTab] = useState<string>('matches');
   const [selectedDate, setSelectedDate] = useState<string>(() => getBrasiliaTodayStr());
@@ -336,8 +337,17 @@ export default function App() {
         name: '',
         matches: [],
         officialStandings: [],
+        subTables: [],
       });
       return;
+    }
+    if (!forceRefresh) {
+      setLeagueData({
+        name: league.name,
+        matches: [],
+        officialStandings: [],
+        subTables: [],
+      });
     }
     setIsLoading(true);
     const leagueId = league.fotmobId || (parseInt(league.id.replace('fotmob-', '')) || 268);
@@ -354,6 +364,7 @@ export default function App() {
             name: fotmobData.name || league.name,
             matches: fotmobData.matches,
             officialStandings: fotmobData.table,
+            subTables: fotmobData.subTables,
           });
           setIsLoading(false);
           return;
@@ -415,38 +426,195 @@ export default function App() {
     loadMatchesForDate(selectedDate);
   }, [selectedDate, loadMatchesForDate]);
 
-  // Standings
+  // Standings (purely from live FotMob data or calculated from league matches)
   const standings: StandingItem[] = useMemo(() => {
     if (leagueData?.officialStandings && leagueData.officialStandings.length > 0) {
       return leagueData.officialStandings;
     }
-    if (!leagueData?.matches || leagueData.matches.length === 0) {
-      // Default curated Serie A standings with real team IDs & crests
-      return [
-        { rank: 1, team: 'Botafogo', teamId: 8517, played: 24, won: 15, drawn: 5, lost: 4, goalsFor: 45, goalsAgainst: 24, goalDiff: 21, points: 50, form: ['W', 'W', 'D', 'W', 'W'], home: { played: 12, won: 9, drawn: 2, lost: 1, goalsFor: 26, goalsAgainst: 10, points: 29 }, away: { played: 12, won: 6, drawn: 3, lost: 3, goalsFor: 19, goalsAgainst: 14, points: 21 }, nextOpponent: 'Corinthians', nextOpponentId: 10284 },
-        { rank: 2, team: 'Palmeiras', teamId: 10283, played: 24, won: 14, drawn: 5, lost: 5, goalsFor: 40, goalsAgainst: 19, goalDiff: 21, points: 47, form: ['W', 'W', 'W', 'W', 'D'], home: { played: 12, won: 8, drawn: 3, lost: 1, goalsFor: 22, goalsAgainst: 8, points: 27 }, away: { played: 12, won: 6, drawn: 2, lost: 4, goalsFor: 18, goalsAgainst: 11, points: 20 }, nextOpponent: 'Criciúma', nextOpponentId: 10267 },
-        { rank: 3, team: 'Fortaleza', teamId: 10280, played: 24, won: 14, drawn: 6, lost: 4, goalsFor: 32, goalsAgainst: 22, goalDiff: 10, points: 48, form: ['L', 'W', 'W', 'W', 'W'], home: { played: 12, won: 9, drawn: 3, lost: 0, goalsFor: 19, goalsAgainst: 7, points: 30 }, away: { played: 12, won: 5, drawn: 3, lost: 4, goalsFor: 13, goalsAgainst: 15, points: 18 }, nextOpponent: 'Internacional', nextOpponentId: 8702 },
-        { rank: 4, team: 'Flamengo', teamId: 5981, played: 24, won: 13, drawn: 5, lost: 6, goalsFor: 38, goalsAgainst: 26, goalDiff: 12, points: 44, form: ['L', 'W', 'L', 'D', 'W'], home: { played: 12, won: 8, drawn: 2, lost: 2, goalsFor: 21, goalsAgainst: 12, points: 26 }, away: { played: 12, won: 5, drawn: 3, lost: 4, goalsFor: 17, goalsAgainst: 14, points: 18 }, nextOpponent: 'Mirassol', nextOpponentId: 10271 },
-        { rank: 5, team: 'São Paulo', teamId: 10277, played: 24, won: 12, drawn: 5, lost: 7, goalsFor: 33, goalsAgainst: 26, goalDiff: 7, points: 41, form: ['L', 'W', 'W', 'L', 'W'], home: { played: 12, won: 8, drawn: 2, lost: 2, goalsFor: 20, goalsAgainst: 11, points: 26 }, away: { played: 12, won: 4, drawn: 3, lost: 5, goalsFor: 13, goalsAgainst: 15, points: 15 }, nextOpponent: 'Atlético-MG', nextOpponentId: 10272 },
-        { rank: 6, team: 'Bahia', teamId: 10273, played: 24, won: 11, drawn: 6, lost: 7, goalsFor: 37, goalsAgainst: 27, goalDiff: 10, points: 39, form: ['D', 'D', 'W', 'W', 'L'], home: { played: 12, won: 8, drawn: 2, lost: 2, goalsFor: 21, goalsAgainst: 9, points: 26 }, away: { played: 12, won: 3, drawn: 4, lost: 5, goalsFor: 16, goalsAgainst: 18, points: 13 }, nextOpponent: 'RB Bragantino', nextOpponentId: 9768 },
-        { rank: 7, team: 'Cruzeiro', teamId: 9781, played: 24, won: 11, drawn: 5, lost: 8, goalsFor: 34, goalsAgainst: 23, goalDiff: 11, points: 38, form: ['D', 'D', 'L', 'W', 'L'], home: { played: 12, won: 8, drawn: 2, lost: 2, goalsFor: 22, goalsAgainst: 9, points: 26 }, away: { played: 12, won: 3, drawn: 3, lost: 6, goalsFor: 12, goalsAgainst: 14, points: 12 }, nextOpponent: 'Athletico-PR', nextOpponentId: 10281 },
-        { rank: 8, team: 'Internacional', teamId: 8702, played: 22, won: 9, drawn: 8, lost: 5, goalsFor: 26, goalsAgainst: 19, goalDiff: 7, points: 35, form: ['W', 'W', 'D', 'W', 'D'], home: { played: 11, won: 6, drawn: 4, lost: 1, goalsFor: 16, goalsAgainst: 8, points: 22 }, away: { played: 11, won: 3, drawn: 4, lost: 4, goalsFor: 10, goalsAgainst: 11, points: 13 }, nextOpponent: 'Santos', nextOpponentId: 10276 },
-        { rank: 9, team: 'Atlético-MG', teamId: 10272, played: 23, won: 8, drawn: 9, lost: 6, goalsFor: 32, goalsAgainst: 32, goalDiff: 0, points: 33, form: ['W', 'L', 'D', 'D', 'W'], home: { played: 11, won: 4, drawn: 5, lost: 2, goalsFor: 17, goalsAgainst: 15, points: 17 }, away: { played: 12, won: 4, drawn: 4, lost: 4, goalsFor: 15, goalsAgainst: 17, points: 16 }, nextOpponent: 'São Paulo', nextOpponentId: 10277 },
-        { rank: 10, team: 'Vasco da Gama', teamId: 10274, played: 24, won: 10, drawn: 4, lost: 10, goalsFor: 29, goalsAgainst: 34, goalDiff: -5, points: 34, form: ['W', 'W', 'W', 'D', 'W'], home: { played: 12, won: 7, drawn: 3, lost: 2, goalsFor: 18, goalsAgainst: 13, points: 24 }, away: { played: 12, won: 3, drawn: 1, lost: 8, goalsFor: 11, goalsAgainst: 21, points: 10 }, nextOpponent: 'Fluminense', nextOpponentId: 9863 },
-        { rank: 11, team: 'RB Bragantino', teamId: 9768, played: 24, won: 8, drawn: 6, lost: 10, goalsFor: 27, goalsAgainst: 30, goalDiff: -3, points: 30, form: ['L', 'L', 'L', 'D', 'L'], home: { played: 12, won: 6, drawn: 2, lost: 4, goalsFor: 17, goalsAgainst: 14, points: 20 }, away: { played: 12, won: 2, drawn: 4, lost: 6, goalsFor: 10, goalsAgainst: 16, points: 10 }, nextOpponent: 'Bahia', nextOpponentId: 10273 },
-        { rank: 12, team: 'Athletico-PR', teamId: 10281, played: 23, won: 8, drawn: 5, lost: 10, goalsFor: 27, goalsAgainst: 29, goalDiff: -2, points: 29, form: ['L', 'L', 'L', 'W', 'L'], home: { played: 11, won: 4, drawn: 2, lost: 5, goalsFor: 14, goalsAgainst: 14, points: 14 }, away: { played: 12, won: 4, drawn: 3, lost: 5, goalsFor: 13, goalsAgainst: 15, points: 15 }, nextOpponent: 'Cruzeiro', nextOpponentId: 9781 },
-        { rank: 13, team: 'Juventude', teamId: 10214, played: 24, won: 7, drawn: 8, lost: 9, goalsFor: 29, goalsAgainst: 34, goalDiff: -5, points: 29, form: ['L', 'W', 'L', 'D', 'W'], home: { played: 12, won: 6, drawn: 5, lost: 1, goalsFor: 19, goalsAgainst: 11, points: 23 }, away: { played: 12, won: 1, drawn: 3, lost: 8, goalsFor: 10, goalsAgainst: 23, points: 6 }, nextOpponent: 'Londrina', nextOpponentId: 9780 },
-        { rank: 14, team: 'Grêmio', teamId: 5926, played: 23, won: 8, drawn: 3, lost: 12, goalsFor: 23, goalsAgainst: 28, goalDiff: -5, points: 27, form: ['L', 'W', 'L', 'W', 'W'], home: { played: 11, won: 5, drawn: 0, lost: 6, goalsFor: 12, goalsAgainst: 14, points: 15 }, away: { played: 12, won: 3, drawn: 3, lost: 6, goalsFor: 11, goalsAgainst: 14, points: 12 }, nextOpponent: 'Bragantino', nextOpponentId: 9768 },
-        { rank: 15, team: 'Criciúma', teamId: 10267, played: 23, won: 7, drawn: 7, lost: 9, goalsFor: 32, goalsAgainst: 35, goalDiff: -3, points: 28, form: ['W', 'L', 'D', 'L', 'W'], home: { played: 11, won: 3, drawn: 6, lost: 2, goalsFor: 15, goalsAgainst: 14, points: 15 }, away: { played: 12, won: 4, drawn: 1, lost: 7, goalsFor: 17, goalsAgainst: 21, points: 13 }, nextOpponent: 'Palmeiras', nextOpponentId: 10283 },
-        { rank: 16, team: 'Fluminense', teamId: 9863, played: 24, won: 7, drawn: 6, lost: 11, goalsFor: 19, goalsAgainst: 26, goalDiff: -7, points: 27, form: ['W', 'W', 'D', 'L', 'L'], home: { played: 12, won: 4, drawn: 5, lost: 3, goalsFor: 12, goalsAgainst: 12, points: 17 }, away: { played: 12, won: 3, drawn: 1, lost: 8, goalsFor: 7, goalsAgainst: 14, points: 10 }, nextOpponent: 'Vasco', nextOpponentId: 10274 },
-        { rank: 17, team: 'Vitória', teamId: 10279, played: 25, won: 6, drawn: 4, lost: 15, goalsFor: 26, goalsAgainst: 39, goalDiff: -13, points: 22, form: ['L', 'L', 'D', 'L', 'W'], home: { played: 13, won: 4, drawn: 2, lost: 7, goalsFor: 16, goalsAgainst: 21, points: 14 }, away: { played: 12, won: 2, drawn: 2, lost: 8, goalsFor: 10, goalsAgainst: 18, points: 8 }, nextOpponent: 'Atlético-GO', nextOpponentId: 10269 },
-        { rank: 18, team: 'Corinthians', teamId: 10284, played: 25, won: 5, drawn: 10, lost: 10, goalsFor: 22, goalsAgainst: 31, goalDiff: -9, points: 25, form: ['W', 'L', 'D', 'D', 'D'], home: { played: 12, won: 4, drawn: 7, lost: 1, goalsFor: 16, goalsAgainst: 11, points: 19 }, away: { played: 13, won: 1, drawn: 3, lost: 9, goalsFor: 6, goalsAgainst: 20, points: 6 }, nextOpponent: 'Botafogo', nextOpponentId: 8517 },
-        { rank: 19, team: 'Cuiabá', teamId: 10270, played: 23, won: 5, drawn: 7, lost: 11, goalsFor: 23, goalsAgainst: 31, goalDiff: -8, points: 22, form: ['W', 'W', 'D', 'L', 'L'], home: { played: 12, won: 2, drawn: 3, lost: 7, goalsFor: 11, goalsAgainst: 18, points: 9 }, away: { played: 11, won: 3, drawn: 4, lost: 4, goalsFor: 12, goalsAgainst: 13, points: 13 }, nextOpponent: 'Juventude', nextOpponentId: 10214 },
-        { rank: 20, team: 'Atlético-GO', teamId: 10269, played: 25, won: 3, drawn: 6, lost: 16, goalsFor: 18, goalsAgainst: 40, goalDiff: -22, points: 15, form: ['L', 'W', 'W', 'L', 'L'], home: { played: 13, won: 2, drawn: 4, lost: 7, goalsFor: 10, goalsAgainst: 20, points: 10 }, away: { played: 12, won: 1, drawn: 2, lost: 9, goalsFor: 8, goalsAgainst: 20, points: 5 }, nextOpponent: 'Vitória', nextOpponentId: 10279 },
-      ];
+    if (leagueData?.matches && leagueData.matches.length > 0) {
+      return calculateStandings(leagueData.matches);
     }
-    return calculateStandings(leagueData.matches);
+    return [];
   }, [leagueData]);
+
+  // Automatically fetch FotMob past matches for ALL teams in the currently selected league (no favorite requirement)
+  useEffect(() => {
+    if (!selectedLeague) return;
+    const matches = leagueData?.matches || [];
+    const tableRows = leagueData?.officialStandings || [];
+    const subTableRows = (leagueData?.subTables || []).flatMap((st) => st.standings || []);
+    if (matches.length === 0 && tableRows.length === 0 && subTableRows.length === 0) return;
+
+    const seenTeamKeys = new Set<string>();
+    const teamsToFetch: { id: number; name: string }[] = [];
+
+    const addTeamCandidate = (id?: number | string, name?: string) => {
+      if (!name) return;
+      const numId = id ? Number(id) : (getTeamId(name) || 0);
+      const norm = normalizeTeamName(name);
+      const key = numId > 0 ? `id:${numId}` : `name:${norm}`;
+      if (!norm || seenTeamKeys.has(key)) return;
+      seenTeamKeys.add(key);
+
+      const hasCachedData =
+        (numId > 0 && teamRawMatches[numId] && teamRawMatches[numId].length > 0) ||
+        (norm && teamRawMatches[norm] && teamRawMatches[norm].length > 0);
+      if (hasCachedData) return;
+
+      if (fetchedFormsRef.current.has(key) || (norm && fetchedFormsRef.current.has(norm))) return;
+      fetchedFormsRef.current.add(key);
+      if (numId > 0) fetchedFormsRef.current.add(String(numId));
+      if (norm) fetchedFormsRef.current.add(norm);
+      teamsToFetch.push({ id: numId, name });
+    };
+
+    // Prioritize teams in scheduled/live matches first
+    matches.forEach((m) => {
+      if (m.status === 'scheduled' || m.status === 'live') {
+        addTeamCandidate(m.team1Id, m.team1);
+        addTeamCandidate(m.team2Id, m.team2);
+      }
+    });
+    tableRows.forEach((r) => addTeamCandidate(r.teamId, r.team));
+    subTableRows.forEach((r) => addTeamCandidate(r.teamId, r.team));
+    matches.forEach((m) => {
+      addTeamCandidate(m.team1Id, m.team1);
+      addTeamCandidate(m.team2Id, m.team2);
+    });
+
+    if (teamsToFetch.length === 0) return;
+
+    let cancelled = false;
+    setIsLoadingLeagueForms(true);
+
+    (async () => {
+      try {
+        const batchSize = 24;
+        for (let i = 0; i < teamsToFetch.length; i += batchSize) {
+          if (cancelled) break;
+          const chunk = teamsToFetch.slice(i, i + batchSize);
+          const res = await fetch('/api/fotmob/batch-teams', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ teams: chunk }),
+          });
+          if (cancelled) break;
+          if (res.ok) {
+            const data = await res.json();
+            if (data && data.teamsData && Object.keys(data.teamsData).length > 0) {
+              setTeamRawMatches((prev) => ({
+                ...prev,
+                ...data.teamsData,
+              }));
+            }
+          }
+        }
+      } catch (err) {
+        console.warn('[App] Error fetching league teams forms:', err);
+      } finally {
+        if (!cancelled) setIsLoadingLeagueForms(false);
+      }
+    })();
+
+    return () => {
+      cancelled = true;
+    };
+  }, [selectedLeague, leagueData, teamRawMatches]);
+
+  // Combined team forms for ALL teams in the selected league (plus favorites)
+  const leagueTeamForms = useMemo(() => {
+    const forms: Record<string | number, string[]> = { ...favoriteForms };
+    if (!selectedLeague) return forms;
+
+    const leagueMatches = leagueData?.matches || [];
+    const tableRows = leagueData?.officialStandings || [];
+    const subTableRows = (leagueData?.subTables || []).flatMap((st) => st.standings || []);
+
+    const findRawMatches = (name: string, id?: number): MatchItem[] | undefined => {
+      if (id && teamRawMatches[id] && teamRawMatches[id].length > 0) return teamRawMatches[id];
+      const norm = normalizeTeamName(name);
+      if (norm && teamRawMatches[norm] && teamRawMatches[norm].length > 0) return teamRawMatches[norm];
+      const lower = name.toLowerCase().trim();
+      if (lower && teamRawMatches[lower] && teamRawMatches[lower].length > 0) return teamRawMatches[lower];
+      const dictId = getTeamId(name);
+      if (dictId && teamRawMatches[dictId] && teamRawMatches[dictId].length > 0) return teamRawMatches[dictId];
+      return undefined;
+    };
+
+    // Build fallback finished matches map from league matches if teamRawMatches is still loading
+    const finishedLeagueMatches = leagueMatches
+      .filter((m) => m.status === 'finished' && m.score?.ft && m.score.ft.length === 2)
+      .sort((a, b) => `${b.date || ''} ${b.time || ''}`.localeCompare(`${a.date || ''} ${a.time || ''}`));
+
+    const registerTeamForm = (name?: string, id?: number | string) => {
+      if (!name) return;
+      const numId = id ? Number(id) : (getTeamId(name) || undefined);
+      const norm = normalizeTeamName(name);
+      if (!norm) return;
+      if (numId && forms[numId]?.length) return;
+      if (forms[norm]?.length) {
+        if (numId) forms[numId] = forms[norm];
+        return;
+      }
+
+      let raw = findRawMatches(name, numId);
+      if ((!raw || raw.length === 0) && finishedLeagueMatches.length > 0) {
+        // Fallback: derive past matches from this league's finished fixtures
+        raw = finishedLeagueMatches
+          .filter(
+            (m) =>
+              (numId && (Number(m.team1Id) === numId || Number(m.team2Id) === numId)) ||
+              normalizeTeamName(m.team1) === norm ||
+              normalizeTeamName(m.team2) === norm
+          )
+          .slice(0, 15)
+          .map((m, idx) => {
+            const isHome =
+              (numId && Number(m.team1Id) === numId) || normalizeTeamName(m.team1) === norm;
+            const hs = m.score!.ft![0];
+            const as = m.score!.ft![1];
+            const result: 'V' | 'E' | 'D' =
+              hs === as ? 'E' : isHome ? (hs > as ? 'V' : 'D') : as > hs ? 'V' : 'D';
+            return {
+              id: m.id || `lg-${idx}`,
+              date: m.date,
+              time: m.time,
+              homeTeam: m.team1,
+              homeId: m.team1Id ? Number(m.team1Id) : undefined,
+              awayTeam: m.team2,
+              awayId: m.team2Id ? Number(m.team2Id) : undefined,
+              homeScore: hs,
+              awayScore: as,
+              competition: leagueData?.name || selectedLeague.name,
+              result,
+              isCup: false,
+              isHome,
+            };
+          });
+      }
+
+      if (raw && raw.length > 0) {
+        const effectiveId = numId || 10000;
+        const filtered = filterTeamPastMatches(raw, filters, name, effectiveId);
+        const emojis = calculateTeamEmojis(filtered, filters.window || 5);
+        if (emojis.length > 0) {
+          if (numId) forms[numId] = emojis;
+          forms[norm] = emojis;
+          const lower = name.toLowerCase().trim();
+          if (lower) forms[lower] = emojis;
+        }
+      }
+    };
+
+    tableRows.forEach((r) => registerTeamForm(r.team, r.teamId));
+    subTableRows.forEach((r) => registerTeamForm(r.team, r.teamId));
+    leagueMatches.forEach((m) => {
+      registerTeamForm(m.team1, m.team1Id);
+      registerTeamForm(m.team2, m.team2Id);
+    });
+
+    return forms;
+  }, [favoriteForms, selectedLeague, leagueData, teamRawMatches, filters]);
 
   // Date controls
   const handlePrevDate = useCallback(() => {
@@ -607,13 +775,17 @@ export default function App() {
                   selectedLeague ? (
                     <StandingsTable
                       standings={standings}
+                      subTables={leagueData.subTables}
                       selectedLeague={selectedLeague}
                       onSelectTeam={handleSelectTeam}
                       matches={leagueData.matches}
                       onSelectMatch={(m) => setSelectedMatch(m)}
                       onBackToMatches={() => setSelectedLeague(null)}
                       isLoading={isLoading}
-                      teamForms={favoriteForms}
+                      isLoadingForms={isLoadingLeagueForms}
+                      teamForms={leagueTeamForms}
+                      teamRawMatches={teamRawMatches}
+                      filters={filters}
                       supabaseFavorites={supabaseFavorites}
                     />
                   ) : (

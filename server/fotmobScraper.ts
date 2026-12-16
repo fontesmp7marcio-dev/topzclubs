@@ -7,6 +7,7 @@ import path from 'path';
 import { formatUtcToBrasiliaDateTime, getBrasiliaTodayStr, normalizeDateStr } from '../src/utils/dateUtils';
 import { USER_FAVORITE_CLUBS_DATA } from '../src/data/favoriteClubs';
 import { fetchSharedFavorites } from './supabase';
+import { evaluateLeagueIndividualMethod } from '../src/utils/leagueMethod';
 
 export function extractFotMobStatus(
   st: any
@@ -522,19 +523,19 @@ export async function scrapeFotMobLeague(leagueId: number, slug: string, forceRe
       const leagueName = pp.details?.name || pp.details?.shortName || fallbackObj?.details?.name || pp.overview?.leagueName || (slug ? slug.replace(/-/g, ' ').replace(/\b\w/g, (l: string) => l.toUpperCase()) : `Liga ${leagueId}`);
       const season = pp.details?.selectedSeason || pp.details?.latestSeason || fallbackObj?.details?.selectedSeason || '2026';
 
-      const mapRow = (t: any, index: number) => {
+      const parseTableRow = (t: any, index: number) => {
         const scores = (t.scoresStr || '').split('-');
-        const gf = parseInt(scores[0]) || (typeof t.gf === 'number' ? t.gf : 0);
-        const ga = parseInt(scores[1]) || (typeof t.ga === 'number' ? t.ga : 0);
+        const gf = parseInt(scores[0], 10) || (typeof t.gf === 'number' ? t.gf : (typeof t.goalsScored === 'number' ? t.goalsScored : 0));
+        const ga = parseInt(scores[1], 10) || (typeof t.ga === 'number' ? t.ga : 0);
 
-        const form: ('W' | 'D' | 'L')[] = Array.isArray(t.ongoing)
+        const ongoingForm: ('W' | 'D' | 'L')[] = Array.isArray(t.ongoing) && t.ongoing.length > 0
           ? t.ongoing.map((f: any) => (f.result === 'win' || f.result === 'W' ? 'W' : f.result === 'draw' || f.result === 'D' ? 'D' : 'L'))
-          : ['W', 'D', 'W', 'W', 'D'];
+          : [];
 
         return {
           rank: t.idx || index + 1,
           team: t.name || `Time ${index + 1}`,
-          teamId: t.id || undefined,
+          teamId: t.id ? Number(t.id) : undefined,
           played: t.played || 0,
           won: t.wins || 0,
           drawn: t.draws || 0,
@@ -543,53 +544,102 @@ export async function scrapeFotMobLeague(leagueId: number, slug: string, forceRe
           goalsAgainst: ga,
           goalDiff: typeof t.goalConDiff === 'number' ? t.goalConDiff : (typeof t.gd === 'number' ? t.gd : gf - ga),
           points: typeof t.pts === 'number' ? t.pts : 0,
-          form: form.slice(-5),
-          home: {
-            played: Math.round((t.played || 0) / 2),
-            won: Math.round((t.wins || 0) / 2),
-            drawn: Math.round((t.draws || 0) / 2),
-            lost: Math.round((t.losses || 0) / 2),
-            goalsFor: Math.round(gf / 2),
-            goalsAgainst: Math.round(ga / 2),
-            points: Math.round((t.pts || 0) / 2),
-          },
-          away: {
-            played: Math.floor((t.played || 0) / 2),
-            won: Math.floor((t.wins || 0) / 2),
-            drawn: Math.floor((t.draws || 0) / 2),
-            lost: Math.floor((t.losses || 0) / 2),
-            goalsFor: Math.floor(gf / 2),
-            goalsAgainst: Math.floor(ga / 2),
-            points: Math.floor((t.pts || 0) / 2),
-          },
+          form: ongoingForm.slice(-5),
         };
       };
 
-      // Standings Extraction
-      const rawTable = pp.table?.[0]?.data?.table?.all || 
-                       pp.table?.[0]?.data?.tables?.[0]?.table?.all || 
-                       pp.overview?.table?.[0]?.data?.table?.all ||
-                       fallbackObj?.table?.[0]?.data?.table?.all ||
-                       [];
+      const buildSplitLookup = (rows: any[]) => {
+        const byId = new Map<number, any>();
+        const byName = new Map<string, any>();
+        if (!Array.isArray(rows)) return { byId, byName };
+        rows.forEach((r: any, idx: number) => {
+          const parsed = parseTableRow(r, idx);
+          if (parsed.teamId) byId.set(parsed.teamId, parsed);
+          if (parsed.team) byName.set(parsed.team.toLowerCase().trim(), parsed);
+        });
+        return { byId, byName };
+      };
+
+      const mergeTableWithSplits = (allRows: any[], homeRows: any[], awayRows: any[]) => {
+        const homeLookup = buildSplitLookup(homeRows);
+        const awayLookup = buildSplitLookup(awayRows);
+
+        return allRows.map((t: any, index: number) => {
+          const base = parseTableRow(t, index);
+          const nameKey = base.team.toLowerCase().trim();
+          const h = (base.teamId && homeLookup.byId.get(base.teamId)) || homeLookup.byName.get(nameKey);
+          const a = (base.teamId && awayLookup.byId.get(base.teamId)) || awayLookup.byName.get(nameKey);
+
+          return {
+            ...base,
+            home: h
+              ? {
+                  played: h.played,
+                  won: h.won,
+                  drawn: h.drawn,
+                  lost: h.lost,
+                  goalsFor: h.goalsFor,
+                  goalsAgainst: h.goalsAgainst,
+                  points: h.points,
+                }
+              : {
+                  played: 0,
+                  won: 0,
+                  drawn: 0,
+                  lost: 0,
+                  goalsFor: 0,
+                  goalsAgainst: 0,
+                  points: 0,
+                },
+            away: a
+              ? {
+                  played: a.played,
+                  won: a.won,
+                  drawn: a.drawn,
+                  lost: a.lost,
+                  goalsFor: a.goalsFor,
+                  goalsAgainst: a.goalsAgainst,
+                  points: a.points,
+                }
+              : {
+                  played: 0,
+                  won: 0,
+                  drawn: 0,
+                  lost: 0,
+                  goalsFor: 0,
+                  goalsAgainst: 0,
+                  points: 0,
+                },
+          };
+        });
+      };
+
+      // Standings Extraction (real Total, Home, Away tables)
+      const tableDataObj = pp.table?.[0]?.data || pp.overview?.table?.[0]?.data || fallbackObj?.table?.[0]?.data;
+      const rawTable = tableDataObj?.table?.all || [];
+      const rawHomeTable = tableDataObj?.table?.home || [];
+      const rawAwayTable = tableDataObj?.table?.away || [];
 
       // SubTables extraction for group-based or multi-table leagues (Argentina, MLS, Colombia, etc.)
       const subTables: Array<{ groupName: string; standings: any[] }> = [];
-      const tablesContainer = pp.table?.[0]?.data?.tables || fallbackObj?.table?.[0]?.data?.tables;
+      const tablesContainer = tableDataObj?.tables;
       if (Array.isArray(tablesContainer) && tablesContainer.length > 0) {
         for (const group of tablesContainer) {
           const groupName = group.leagueName || group.tableName || group.header || 'Grupo';
           const groupRows = group.table?.all || group.all || [];
+          const groupHomeRows = group.table?.home || [];
+          const groupAwayRows = group.table?.away || [];
           if (Array.isArray(groupRows) && groupRows.length > 0) {
             subTables.push({
               groupName,
-              standings: groupRows.map(mapRow),
+              standings: mergeTableWithSplits(groupRows, groupHomeRows, groupAwayRows),
             });
           }
         }
       }
 
-      const table = rawTable.length > 0 
-        ? rawTable.map(mapRow) 
+      let table = rawTable.length > 0
+        ? mergeTableWithSplits(rawTable, rawHomeTable, rawAwayTable)
         : (subTables.length > 0 ? subTables[0].standings : []);
 
       // Fixtures / Matches Extraction
@@ -619,6 +669,25 @@ export async function scrapeFotMobLeague(leagueId: number, slug: string, forceRe
         }
       }
 
+      const formatRoundLabel = (rawRound: any, rawRoundName: any, idx: number): string => {
+        const candidate = rawRoundName ?? rawRound;
+        if (typeof candidate === 'number' && !Number.isNaN(candidate)) {
+          return `Rodada ${candidate}`;
+        }
+        const str = String(candidate || '').trim();
+        if (!str) return `Rodada ${Math.floor(idx / 10) + 1}`;
+        if (/^\d+$/.test(str)) return `Rodada ${str}`;
+        const lower = str.toLowerCase();
+        if (lower === 'final') return 'Final';
+        if (lower.includes('semi-final') || lower.includes('semifinal')) return 'Semifinal';
+        if (lower.includes('quarter-final') || lower.includes('quarterfinal')) return 'Quartas de Final';
+        if (lower.includes('round of 16') || lower === '1/8') return 'Oitavas de Final';
+        if (lower.includes('round of 32') || lower === '1/16') return '16 avos de Final';
+        const numMatch = str.match(/^(\d+)(?:st|nd|rd|th)?\s+round$/i);
+        if (numMatch) return `Rodada ${numMatch[1]}`;
+        return str;
+      };
+
       const matches = rawMatches.map((m: any, idx: number) => {
         const status: 'finished' | 'live' | 'scheduled' | 'postponed' | 'cancelled' | 'halftime' =
           extractFotMobStatus(m.status);
@@ -626,9 +695,13 @@ export async function scrapeFotMobLeague(leagueId: number, slug: string, forceRe
         let score: { ft?: [number, number]; ht?: [number, number] } | null = null;
         if (status !== 'scheduled' && status !== 'cancelled' && status !== 'postponed') {
           if (m.status?.scoreStr) {
-            const parts = m.status.scoreStr.split('-').map((s: string) => parseInt(s.trim()));
-            if (parts.length === 2 && !isNaN(parts[0]) && !isNaN(parts[1])) {
-              score = { ft: [parts[0], parts[1]] };
+            const parts = m.status.scoreStr.split(/\s*[-:×x]\s*/);
+            if (parts.length === 2) {
+              const h = parseInt(parts[0].trim(), 10);
+              const a = parseInt(parts[1].trim(), 10);
+              if (!isNaN(h) && !isNaN(a)) {
+                score = { ft: [h, a] };
+              }
             }
           } else if (typeof m.home?.score === 'number' && typeof m.away?.score === 'number') {
             score = { ft: [m.home.score, m.away.score] };
@@ -640,17 +713,15 @@ export async function scrapeFotMobLeague(leagueId: number, slug: string, forceRe
         const date = brDateTime?.date || (utcTime ? utcTime.split('T')[0] : '2026');
         const time = brDateTime?.time || (utcTime ? utcTime.split('T')[1]?.slice(0, 5) : '16:00');
 
-        const roundNum = m.round || m.roundName || Math.floor(idx / 10) + 1;
-
         return {
           id: m.id ? String(m.id) : `fotmob-${leagueId}-${idx}`,
-          round: typeof roundNum === 'number' || !isNaN(parseInt(roundNum)) ? `Rodada ${roundNum}` : String(roundNum),
+          round: formatRoundLabel(m.round, m.roundName, idx),
           date,
           time,
           team1: m.home?.name || m.home?.shortName || 'Time Mandante',
           team2: m.away?.name || m.away?.shortName || 'Time Visitante',
-          team1Id: m.home?.id || undefined,
-          team2Id: m.away?.id || undefined,
+          team1Id: m.home?.id ? Number(m.home.id) : undefined,
+          team2Id: m.away?.id ? Number(m.away.id) : undefined,
           score,
           status,
           liveMinute: m.status?.liveTime?.short || m.status?.reason?.short || undefined,
@@ -658,6 +729,62 @@ export async function scrapeFotMobLeague(leagueId: number, slug: string, forceRe
           stadium: m.status?.stadium || undefined,
         };
       });
+
+      // Populate real last-5 W/D/L form for each standings row from finished matches when FotMob ongoing is empty
+      const finishedChrono = matches
+        .filter((m: any) => m.status === 'finished' && m.score?.ft)
+        .sort((a: any, b: any) => `${a.date} ${a.time}`.localeCompare(`${b.date} ${b.time}`));
+
+      const formById = new Map<number, ('W' | 'D' | 'L')[]>();
+      const formByName = new Map<string, ('W' | 'D' | 'L')[]>();
+      const pushFormResult = (id: number | undefined, name: string, res: 'W' | 'D' | 'L') => {
+        if (id) {
+          const arr = formById.get(id) || [];
+          arr.push(res);
+          formById.set(id, arr);
+        }
+        const key = name.toLowerCase().trim();
+        if (key) {
+          const arr = formByName.get(key) || [];
+          arr.push(res);
+          formByName.set(key, arr);
+        }
+      };
+
+      for (const fm of finishedChrono) {
+        const [s1, s2] = fm.score.ft;
+        if (s1 > s2) {
+          pushFormResult(fm.team1Id, fm.team1, 'W');
+          pushFormResult(fm.team2Id, fm.team2, 'L');
+        } else if (s1 < s2) {
+          pushFormResult(fm.team1Id, fm.team1, 'L');
+          pushFormResult(fm.team2Id, fm.team2, 'W');
+        } else {
+          pushFormResult(fm.team1Id, fm.team1, 'D');
+          pushFormResult(fm.team2Id, fm.team2, 'D');
+        }
+      }
+
+      const applyRealForm = (rows: any[]) =>
+        rows.map((row) => {
+          if (row.form && row.form.length > 0) return row;
+          const computed =
+            (row.teamId && formById.get(row.teamId)) ||
+            formByName.get(row.team.toLowerCase().trim()) ||
+            [];
+          return {
+            ...row,
+            form: computed.slice(-5),
+          };
+        });
+
+      table = applyRealForm(table);
+      for (let i = 0; i < subTables.length; i++) {
+        subTables[i] = {
+          ...subTables[i],
+          standings: applyRealForm(subTables[i].standings),
+        };
+      }
 
       const result: FotMobLeagueResult = {
         name: leagueName,
@@ -671,6 +798,7 @@ export async function scrapeFotMobLeague(leagueId: number, slug: string, forceRe
       };
 
       memoryCache.set(cacheKey, { data: result, timestamp: Date.now() });
+      recordLeagueMethodStatus(leagueId, leagueName, matches);
       return result;
     } catch (err) {
       console.warn(`[FotMob Scraper] Attempt failed for ${url}:`, err);
@@ -818,9 +946,12 @@ export async function scrapeFotMobMatchDetails(pageUrl: string, forceRefresh = f
       detail: ev.assistStr || ev.card || ev.description || '',
     }));
 
+    const infoBox = content.matchFacts?.infoBox || {};
     const result = {
       matchId: header.teams?.[0]?.name ? `${header.teams[0].name}-vs-${header.teams[1]?.name}` : 'fotmob-match',
       tournament: general.leagueName || header.tournament?.name || 'Competição',
+      venue: infoBox.Stadium?.name || undefined,
+      referee: infoBox.Referee?.text || undefined,
       status: header.status?.reason?.long || 'Encerrado',
       possession,
       expectedGoals,
@@ -2179,5 +2310,158 @@ export async function scrapeFotMobMatchById(matchId: string, forceRefresh = fals
     inFlightRequests.delete(cacheKey);
   }
 }
+
+export interface SidebarLeagueMethodInfo {
+  ccode: string;
+  leagueId: number;
+  leagueName: string;
+  round: string | null;
+  count: number;
+  hasMethodMatches: boolean;
+  updatedAt: number;
+}
+
+const SIDEBAR_METHOD_CACHE_FILE = path.join(process.cwd(), 'server', '.cache-sidebar-method-status.json');
+const SIDEBAR_METHOD_TTL_MS = 30 * 60 * 1000;
+
+let sidebarCountryMethodMap: Record<string, SidebarLeagueMethodInfo> = {};
+let sidebarLeagueMethodMap: Record<number, SidebarLeagueMethodInfo> = {};
+let sidebarMethodLastScanAt = 0;
+let sidebarMethodScanning = false;
+let sidebarMethodTotal = 0;
+let sidebarMethodScanned = 0;
+
+// Load persisted sidebar method cache on startup if present
+try {
+  if (fs.existsSync(SIDEBAR_METHOD_CACHE_FILE)) {
+    const raw = fs.readFileSync(SIDEBAR_METHOD_CACHE_FILE, 'utf8');
+    const parsed = JSON.parse(raw);
+    if (parsed && typeof parsed === 'object') {
+      sidebarCountryMethodMap = parsed.byCountry || {};
+      sidebarLeagueMethodMap = parsed.byLeagueId || {};
+      sidebarMethodLastScanAt = Number(parsed.lastScanAt || 0);
+    }
+  }
+} catch {
+  // Ignore corrupt cache file
+}
+
+function persistSidebarMethodCache() {
+  try {
+    fs.writeFileSync(
+      SIDEBAR_METHOD_CACHE_FILE,
+      JSON.stringify({
+        lastScanAt: sidebarMethodLastScanAt,
+        byCountry: sidebarCountryMethodMap,
+        byLeagueId: sidebarLeagueMethodMap,
+      }),
+      'utf8'
+    );
+  } catch {
+    // Non-fatal
+  }
+}
+
+export function recordLeagueMethodStatus(
+  leagueId: number,
+  leagueName: string,
+  matches: any[],
+  ccode?: string
+): SidebarLeagueMethodInfo {
+  const summary = evaluateLeagueIndividualMethod(matches || [], undefined, 5);
+  const existing = sidebarLeagueMethodMap[leagueId];
+  const resolvedCcode = ccode || existing?.ccode || '';
+  const info: SidebarLeagueMethodInfo = {
+    ccode: resolvedCcode,
+    leagueId,
+    leagueName,
+    round: summary.currentActiveRound,
+    count: summary.activeRoundCount,
+    hasMethodMatches: summary.activeRoundCount > 0,
+    updatedAt: Date.now(),
+  };
+  sidebarLeagueMethodMap[leagueId] = info;
+  if (resolvedCcode) {
+    sidebarCountryMethodMap[resolvedCcode] = info;
+  }
+  return info;
+}
+
+async function runSidebarMethodScanInBackground() {
+  if (sidebarMethodScanning) return;
+  sidebarMethodScanning = true;
+  try {
+    const allLeagues = await scrapeFotMobAllLeagues('pt-BR');
+    const countries = allLeagues?.countries || [];
+    const targets = countries
+      .filter((c) => c.leagues && c.leagues.length > 0)
+      .map((c) => ({
+        ccode: c.ccode,
+        league: c.leagues[0],
+      }));
+
+    sidebarMethodTotal = targets.length;
+    sidebarMethodScanned = 0;
+
+    const batchSize = 8;
+    for (let i = 0; i < targets.length; i += batchSize) {
+      const chunk = targets.slice(i, i + batchSize);
+      await Promise.all(
+        chunk.map(async ({ ccode, league }) => {
+          try {
+            const existing = sidebarCountryMethodMap[ccode];
+            if (existing && Date.now() - existing.updatedAt < SIDEBAR_METHOD_TTL_MS) {
+              sidebarMethodScanned++;
+              return;
+            }
+            const data = await scrapeFotMobLeague(league.id, league.pageUrl || league.slug || 'overview');
+            if (data) {
+              recordLeagueMethodStatus(league.id, data.name || league.name, data.matches || [], ccode);
+            }
+          } catch {
+            // Skip single country failure
+          } finally {
+            sidebarMethodScanned++;
+          }
+        })
+      );
+      if (i % (batchSize * 2) === 0) {
+        persistSidebarMethodCache();
+      }
+    }
+
+    sidebarMethodLastScanAt = Date.now();
+    persistSidebarMethodCache();
+  } catch (err) {
+    console.warn('[FotMob Scraper] Background sidebar method scan error:', err);
+  } finally {
+    sidebarMethodScanning = false;
+  }
+}
+
+export async function getSidebarMethodStatus(forceRefresh = false) {
+  const isStale =
+    forceRefresh ||
+    Object.keys(sidebarCountryMethodMap).length === 0 ||
+    Date.now() - sidebarMethodLastScanAt > SIDEBAR_METHOD_TTL_MS;
+
+  if (isStale && !sidebarMethodScanning) {
+    if (forceRefresh) {
+      sidebarCountryMethodMap = {};
+    }
+    // Kick off non-blocking background scan
+    runSidebarMethodScanInBackground().catch(() => {});
+  }
+
+  return {
+    byCountry: sidebarCountryMethodMap,
+    byLeagueId: sidebarLeagueMethodMap,
+    isScanning: sidebarMethodScanning,
+    scannedCount: sidebarMethodScanned,
+    totalCount: sidebarMethodTotal,
+    lastScanAt: sidebarMethodLastScanAt,
+  };
+}
+
 
 

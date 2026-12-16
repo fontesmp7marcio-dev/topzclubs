@@ -142,8 +142,12 @@ export const NotificacoesView: React.FC = () => {
         return;
       }
 
-      // Register the push service worker
-      const reg = await navigator.serviceWorker.register('/sw-push.js', { scope: '/' });
+      // Register or reuse the push service worker
+      const existingReg = await navigator.serviceWorker.getRegistration('/');
+      const reg =
+        existingReg && (existingReg.active || existingReg.installing || existingReg.waiting)
+          ? existingReg
+          : await navigator.serviceWorker.register('/sw-push.js', { scope: '/' });
       await navigator.serviceWorker.ready;
 
       // Get VAPID public key from backend

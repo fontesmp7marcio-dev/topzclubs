@@ -44,7 +44,10 @@
         if (OriginalWebSocket) {
           const ProxiedWebSocket = function(url, protocols) {
             const urlStr = String(url || '');
-            // Unconditionally return a silent mock Socket to completely prevent all WebSocket connections (and errors) in development iframe
+            if (urlStr.includes('supabase.co')) {
+              return new OriginalWebSocket(url, protocols);
+            }
+            // Return a silent mock Socket to prevent Vite HMR WebSocket connection logs in sandbox iframe
             return {
               url: urlStr,
               readyState: 3, // CLOSED
