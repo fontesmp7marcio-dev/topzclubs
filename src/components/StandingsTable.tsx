@@ -700,7 +700,7 @@ export const StandingsTable: React.FC<StandingsTableProps> = React.memo(({
                     Jogos no Método do Foguinho (Under 1.5 Individual)
                   </h2>
                   <p className="text-[11px] text-zinc-400">
-                    Confrontos onde ao menos um time não marcou 2 gols (0 ou 1 gol) na rodada anterior — sem precisar favoritar
+                    Confrontos onde ao menos um time não marcou 2 gols (0 ou 1 gol) no último jogo — sequência oficial em todas as competições
                   </p>
                 </div>
               </div>
@@ -770,7 +770,7 @@ export const StandingsTable: React.FC<StandingsTableProps> = React.memo(({
                 Nenhum confronto encontrado no método para este filtro.
               </p>
               <p className="text-[11px] text-zinc-500">
-                Apenas confrontos em que ao menos uma equipe marcou menos de 2 gols na rodada anterior são exibidos.
+                Apenas confrontos em que ao menos uma equipe marcou menos de 2 gols em seu jogo anterior são exibidos.
               </p>
             </div>
           ) : (
@@ -854,7 +854,7 @@ export const StandingsTable: React.FC<StandingsTableProps> = React.memo(({
                                     className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded bg-amber-500/15 border border-amber-500/30 text-[10px] font-black text-amber-400 shrink-0"
                                     title={
                                       s1.lastOpponent
-                                        ? `Último na liga: ${s1.lastScoreText} vs ${s1.lastOpponent} (${s1.lastGoals} ${s1.lastGoals === 1 ? 'gol' : 'gols'})`
+                                        ? `Último jogo (${s1.lastCompetition || 'Oficial'}): ${s1.lastScoreText} vs ${s1.lastOpponent} (${s1.lastGoals} ${s1.lastGoals === 1 ? 'gol' : 'gols'})`
                                         : `Sequência sem marcar 2 gols: ${s1.streakFire}`
                                     }
                                   >
@@ -867,7 +867,7 @@ export const StandingsTable: React.FC<StandingsTableProps> = React.memo(({
                                 {s1.emojis.length > 0 && (
                                   <div
                                     className="flex items-center gap-0.5 shrink-0"
-                                    title="Histórico individual na liga (mais recente à esquerda)"
+                                    title="Sequência individual de gols nos últimos jogos (mais recente à esquerda)"
                                   >
                                     {s1.emojis.map((emoji, idx) => (
                                       <span key={idx} className="text-[11px] leading-none">
@@ -903,7 +903,7 @@ export const StandingsTable: React.FC<StandingsTableProps> = React.memo(({
                                     className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded bg-amber-500/15 border border-amber-500/30 text-[10px] font-black text-amber-400 shrink-0"
                                     title={
                                       s2.lastOpponent
-                                        ? `Último na liga: ${s2.lastScoreText} vs ${s2.lastOpponent} (${s2.lastGoals} ${s2.lastGoals === 1 ? 'gol' : 'gols'})`
+                                        ? `Último jogo (${s2.lastCompetition || 'Oficial'}): ${s2.lastScoreText} vs ${s2.lastOpponent} (${s2.lastGoals} ${s2.lastGoals === 1 ? 'gol' : 'gols'})`
                                         : `Sequência sem marcar 2 gols: ${s2.streakFire}`
                                     }
                                   >
@@ -916,7 +916,7 @@ export const StandingsTable: React.FC<StandingsTableProps> = React.memo(({
                                 {s2.emojis.length > 0 && (
                                   <div
                                     className="flex items-center gap-0.5 shrink-0"
-                                    title="Histórico individual na liga (mais recente à esquerda)"
+                                    title="Sequência individual de gols nos últimos jogos (mais recente à esquerda)"
                                   >
                                     {s2.emojis.map((emoji, idx) => (
                                       <span key={idx} className="text-[11px] leading-none">

@@ -784,19 +784,25 @@ app.get('/api/fotmob/search-team', async (req, res) => {
 
 // In-memory cache of favorite teams' real fixtures loaded from disk
 const favoriteMatchesCachePath = path.join(process.cwd(), 'server', 'favoriteMatchesCache.json');
+const favoriteMatchesMetaPath = path.join(process.cwd(), 'server', '.cache-favorite-matches-meta.json');
 let fileFavoriteMatchesCache: Record<string | number, any[]> = {};
 const favoriteMatchesUpdatedAt = new Map<string, number>();
 const FAVORITE_BATCH_CACHE_TTL_MS = 20 * 60 * 1000;
 
 try {
   if (fs.existsSync(favoriteMatchesCachePath)) {
-    const stat = fs.statSync(favoriteMatchesCachePath);
     fileFavoriteMatchesCache = JSON.parse(fs.readFileSync(favoriteMatchesCachePath, 'utf-8'));
-    const diskTs = stat.mtimeMs || Date.now();
-    for (const key of Object.keys(fileFavoriteMatchesCache)) {
-      favoriteMatchesUpdatedAt.set(key, diskTs);
-    }
     console.log(`[Cache] Loaded ${Object.keys(fileFavoriteMatchesCache).length} cached favorite teams entries from disk`);
+  }
+  if (fs.existsSync(favoriteMatchesMetaPath)) {
+    const meta = JSON.parse(fs.readFileSync(favoriteMatchesMetaPath, 'utf-8'));
+    if (meta && typeof meta === 'object') {
+      for (const [key, ts] of Object.entries(meta)) {
+        if (typeof ts === 'number' && Number.isFinite(ts)) {
+          favoriteMatchesUpdatedAt.set(key, ts);
+        }
+      }
+    }
   }
 } catch (e) {
   console.warn('[Cache] Could not load favoriteMatchesCache.json:', e);
@@ -808,6 +814,11 @@ function saveFavoriteMatchesCacheDebounced() {
   saveCacheTimeout = setTimeout(() => {
     try {
       fs.writeFileSync(favoriteMatchesCachePath, JSON.stringify(fileFavoriteMatchesCache), 'utf-8');
+      const metaObj: Record<string, number> = {};
+      for (const [k, v] of favoriteMatchesUpdatedAt.entries()) {
+        metaObj[k] = v;
+      }
+      fs.writeFileSync(favoriteMatchesMetaPath, JSON.stringify(metaObj), 'utf-8');
     } catch (e) {
       console.warn('[Cache] Could not write favoriteMatchesCache.json:', e);
     }

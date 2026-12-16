@@ -2322,6 +2322,7 @@ export interface SidebarLeagueMethodInfo {
 }
 
 const SIDEBAR_METHOD_CACHE_FILE = path.join(process.cwd(), 'server', '.cache-sidebar-method-status.json');
+const SIDEBAR_METHOD_CACHE_VERSION = 2;
 const SIDEBAR_METHOD_TTL_MS = 30 * 60 * 1000;
 
 let sidebarCountryMethodMap: Record<string, SidebarLeagueMethodInfo> = {};
@@ -2331,12 +2332,12 @@ let sidebarMethodScanning = false;
 let sidebarMethodTotal = 0;
 let sidebarMethodScanned = 0;
 
-// Load persisted sidebar method cache on startup if present
+// Load persisted sidebar method cache on startup if present and matching current algorithm version
 try {
   if (fs.existsSync(SIDEBAR_METHOD_CACHE_FILE)) {
     const raw = fs.readFileSync(SIDEBAR_METHOD_CACHE_FILE, 'utf8');
     const parsed = JSON.parse(raw);
-    if (parsed && typeof parsed === 'object') {
+    if (parsed && typeof parsed === 'object' && parsed.version === SIDEBAR_METHOD_CACHE_VERSION) {
       sidebarCountryMethodMap = parsed.byCountry || {};
       sidebarLeagueMethodMap = parsed.byLeagueId || {};
       sidebarMethodLastScanAt = Number(parsed.lastScanAt || 0);
@@ -2351,6 +2352,7 @@ function persistSidebarMethodCache() {
     fs.writeFileSync(
       SIDEBAR_METHOD_CACHE_FILE,
       JSON.stringify({
+        version: SIDEBAR_METHOD_CACHE_VERSION,
         lastScanAt: sidebarMethodLastScanAt,
         byCountry: sidebarCountryMethodMap,
         byLeagueId: sidebarLeagueMethodMap,
@@ -2362,13 +2364,64 @@ function persistSidebarMethodCache() {
   }
 }
 
+function getCachedTeamRawMatchesForMatches(matches: any[]): Record<string | number, any[]> {
+  const rawMap: Record<string | number, any[]> = {};
+  const seenIds = new Set<number>();
+
+  for (const m of matches || []) {
+    for (const tId of [m?.team1Id, m?.team2Id]) {
+      const numId = Number(tId);
+      if (!numId || numId <= 0 || seenIds.has(numId)) continue;
+      seenIds.add(numId);
+
+      const mem = memoryCache.get(`fotmob:team-fixtures:${numId}`);
+      if (mem?.data?.pastMatches?.length) {
+        rawMap[numId] = mem.data.pastMatches;
+        continue;
+      }
+
+      const sched = favoriteScheduleCache.get(numId);
+      if (sched?.fixtures?.length) {
+        const finished = sched.fixtures
+          .filter((fx) => fx.status === 'finished' && fx.score?.ft && fx.score.ft.length === 2)
+          .sort((a, b) => (b.utcTs || 0) - (a.utcTs || 0))
+          .slice(0, 20)
+          .map((fx) => {
+            const [hs, as] = fx.score!.ft;
+            const isHome = fx.team1Id === numId;
+            return {
+              id: fx.id,
+              date: fx.date,
+              time: fx.time,
+              homeTeam: fx.team1,
+              homeId: fx.team1Id,
+              awayTeam: fx.team2,
+              awayId: fx.team2Id,
+              homeScore: hs,
+              awayScore: as,
+              competition: fx.leagueName,
+              isCup: fx.isCup,
+              isHome,
+            };
+          });
+        if (finished.length > 0) {
+          rawMap[numId] = finished;
+        }
+      }
+    }
+  }
+
+  return rawMap;
+}
+
 export function recordLeagueMethodStatus(
   leagueId: number,
   leagueName: string,
   matches: any[],
   ccode?: string
 ): SidebarLeagueMethodInfo {
-  const summary = evaluateLeagueIndividualMethod(matches || [], undefined, 5);
+  const cachedRaw = getCachedTeamRawMatchesForMatches(matches || []);
+  const summary = evaluateLeagueIndividualMethod(matches || [], cachedRaw, 5);
   const existing = sidebarLeagueMethodMap[leagueId];
   const resolvedCcode = ccode || existing?.ccode || '';
   const info: SidebarLeagueMethodInfo = {

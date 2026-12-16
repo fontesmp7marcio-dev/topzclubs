@@ -341,7 +341,9 @@ export default function App() {
       });
       return;
     }
-    if (!forceRefresh) {
+    if (forceRefresh) {
+      fetchedFormsRef.current.clear();
+    } else {
       setLeagueData({
         name: league.name,
         matches: [],
@@ -380,7 +382,9 @@ export default function App() {
   const loadMatchesForDate = useCallback(async (dateStr: string, forceRefresh = false) => {
     const targetDate = normalizeDateStr(dateStr) || dateStr;
     const reqId = ++dateReqIdRef.current;
-    if (!forceRefresh) {
+    if (forceRefresh) {
+      fetchedFormsRef.current.clear();
+    } else {
       setDateMatches([]);
     }
     setIsDateMatchesLoading(true);
@@ -456,11 +460,6 @@ export default function App() {
       if (!norm || seenTeamKeys.has(key)) return;
       seenTeamKeys.add(key);
 
-      const hasCachedData =
-        (numId > 0 && teamRawMatches[numId] && teamRawMatches[numId].length > 0) ||
-        (norm && teamRawMatches[norm] && teamRawMatches[norm].length > 0);
-      if (hasCachedData) return;
-
       if (fetchedFormsRef.current.has(key) || (norm && fetchedFormsRef.current.has(norm))) return;
       fetchedFormsRef.current.add(key);
       if (numId > 0) fetchedFormsRef.current.add(String(numId));
@@ -519,7 +518,7 @@ export default function App() {
     return () => {
       cancelled = true;
     };
-  }, [selectedLeague, leagueData, teamRawMatches]);
+  }, [selectedLeague, leagueData]);
 
   // Combined team forms for ALL teams in the selected league (plus favorites)
   const leagueTeamForms = useMemo(() => {

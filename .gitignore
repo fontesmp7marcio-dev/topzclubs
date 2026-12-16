@@ -9,4 +9,5 @@ coverage/
 .aistudio/
 server/autoBetState.json
 server/.cache-sidebar-method-status.json
+server/.cache-favorite-matches-meta.json
 public/assets/aistudio/
